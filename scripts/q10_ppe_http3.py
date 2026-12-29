@@ -45,13 +45,13 @@ class Client(QuicConnectionProtocol):
                 self.future.set_result(self.total)
                 return
 
-    async def get(self, n, host):
+    async def get(self, n, host, path=b'/'):
         self.sid = self._quic.get_next_available_stream_id()
         self.future = asyncio.get_running_loop().create_future()
         self.digest, self.total = hashlib.sha256(), 0
         start = time.monotonic()
         self.h3.send_headers(self.sid, [(b':method',b'GET'),(b':scheme',b'https'),
-            (b':authority',host.encode()),(b':path',f'/__down?bytes={n}'.encode() if n else b'/'),
+            (b':authority',host.encode()),(b':path',f'/__down?bytes={n}'.encode() if n else path),
             (b'user-agent',b'Q10-Lab42P/1.0'),(b'accept-encoding',b'identity')],end_stream=True)
         self.transmit()
         received = await asyncio.wait_for(self.future,20)
@@ -61,7 +61,9 @@ class Client(QuicConnectionProtocol):
 
 
 async def run(args):
-    host = 'www.cloudflare.com' if args.web else HOST
+    robots = getattr(args, 'robots', False)
+    web = args.web or robots
+    host = 'www.cloudflare.com' if web else HOST
     conf = QuicConfiguration(is_client=True, alpn_protocols=H3_ALPN,server_name=host)
     conn = QuicConnection(configuration=conf)
     v6 = ':' in args.destination
@@ -76,10 +78,12 @@ async def run(args):
     try:
         p.connect((args.destination,443,0,0) if v6 else (args.destination,443))
         await asyncio.wait_for(p.wait_connected(),7)
-        if not args.web:
+        if not web:
             await p.get(32768,host)
         await asyncio.sleep(args.delay)
-        result = await p.get(0 if args.web else args.mib*1024**2,host)
+        result = await p.get(0 if web else args.mib*1024**2,host,b'/robots.txt' if robots else b'/')
+        if robots:
+            result.update(path='/robots.txt',source_port=s.getsockname()[1])
         print(json.dumps(dict(iface=args.index,protocol='h3',ip=6 if v6 else 4,delay=args.delay,**result)))
     finally:
         p.close()
@@ -93,5 +97,6 @@ if __name__ == '__main__':
     parser.add_argument('destination',help='Address for the selected host')
     parser.add_argument('--delay',type=float,choices=(0,2.5),default=2.5)
     parser.add_argument('--web',action='store_true',help='Download www.cloudflare.com landing page instead')
+    parser.add_argument('--robots',action='store_true',help='Fetch a small /robots.txt on the same web endpoint without warm-up')
     parser.add_argument('--mib',type=int,choices=[1,2,4,8],default=2)
     asyncio.run(run(parser.parse_args()))

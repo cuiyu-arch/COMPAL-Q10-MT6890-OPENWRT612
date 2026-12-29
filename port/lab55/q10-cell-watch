@@ -1,0 +1,113 @@
+#!/bin/sh
+# q10cell is no_device. Its logical interface can outlive the actual PDP.
+umask 077
+export Q10_MIPC_TIMEOUT=5
+dir=/tmp/q10-wifi55
+state=/tmp/q10
+boot=/sys/kernel/ccci/boot
+net=/sys/class/net
+prev=unknown
+since=0
+good=0
+tries=0
+next=0
+confirmed=0
+lastdev=
+log_event() {
+ mkdir -p "$dir"
+ line="t=$now event=$1 dev=$dev tries=$tries"
+ logger -t q10-cell-watch "$line"
+ { tail -n 22 "$dir/cell" 2>/dev/null; echo "$line"; } > "$dir/cell.new" && mv -f "$dir/cell.new" "$dir/cell"
+}
+gate() {
+ [ ! -e "$state/no-link-recovery" ] && [ ! -e "$state/md-exception" ] &&
+ [ ! -d /tmp/q10-update/lock ] && grep -q '^md1:4 ' "$boot" &&
+ [ "$(uci -q get network.cellular.proto)" = q10cell ] &&
+ [ -z "$(uci -q changes network)" ] && /usr/sbin/q10-data enabled
+}
+# Ignore IPv6-only route changes, slow pings and DNS failures.
+observe() {
+ x=$(ubus -t 2 call network.interface.cellular status 2>/dev/null) || { echo unknown;return; }
+ auto=$(jsonfilter -s "$x" -e '@.autostart')
+ pending=$(jsonfilter -s "$x" -e '@.pending')
+ up=$(jsonfilter -s "$x" -e '@.up')
+ if [ "$auto" != true ] || [ "$pending" != false ];then echo hold;return;fi
+ if [ "$up" = false ];then
+  if [ -n "$lastdev" ];then echo down;else echo hold;fi
+  return
+ fi
+ [ "$up" = true ] || { echo unknown;return; }
+ d=$(jsonfilter -s "$x" -e '@.l3_device')
+ case "$d" in ccmni2|ccmni3) ;; *) echo hold;return;;esac
+ [ "$(jsonfilter -i "$state/data-call.json" -e '@.ifname' 2>/dev/null)" = "$d" ] || { echo hold;return; }
+ read -r flags <"$net/$d/flags" || { echo unknown;return; }
+ case "$flags" in 0x*) ;; *) echo unknown;return;;esac
+ if [ "$((flags & 1))" = 0 ];then echo "lost:$d";return;fi
+ carrier=$(cat "$net/$d/carrier" 2>/dev/null)
+ case "$carrier" in 1) echo "up:$d";;0) echo "lost:$d";;*) echo unknown;;esac
+}
+registered() {
+ nw=$(timeout -k 1 9 q10-cell-cli --check_nw_status 2>/dev/null) || return 1
+ case "$nw" in *MIPC_NW_REGISTER_STATE_HOME*|*MIPC_NW_REGISTER_STATE_ROAMING*) return 0;;esac
+ return 1
+}
+idle() {
+ calls=$(timeout -k 1 9 q10-cell-cli --get_call_status 2>/dev/null | tr -d ' \t\r\n')
+ case "$calls" in result:0,count:0|'{"result":0,"count":0}'|'{"count":0,"result":0}') return 0;;esac
+ return 1
+}
+repair() (
+ exec 9>/var/lock/q10-control-redial.lock
+ flock -n 9 || exit 1
+ gate && idle && gate && [ "$(observe)" = "$obs" ] || exit 1
+ # The normal protocol owns CID release and address cleanup. Its IPv6
+ # alias follows the parent. Do not write network.* or reset RF.
+ if [ "$obs" != down ];then
+  ubus -t 5 call network.interface.cellular down >/dev/null || exit 2
+  sleep 2
+ fi
+ /usr/sbin/q10-data enabled || exit 2
+ ubus -t 5 call network.interface.cellular up >/dev/null || exit 2
+ exit 0
+)
+tick() {
+ dev=${obs#*:}
+ case "$obs" in
+  up:ccmni[23])
+   lastdev=$dev
+   if [ "$prev" != "$obs" ];then
+    good=$now
+    if [ "$since" != 0 ] || [ "$tries" != 0 ];then log_event restored;fi
+   fi
+   if [ $((now-good)) -ge 120 ];then tries=0;next=0;fi
+   confirmed=0;since=0;prev=$obs;return;;
+  lost:ccmni[23]) lastdev=$dev;;
+  down) dev=$lastdev;[ -n "$dev" ] || return;;
+  *) since=0;confirmed=0;prev=$obs;return;;
+ esac
+ if [ "$obs" != "$prev" ] || [ "$since" = 0 ];then
+  prev=$obs;since=$now;confirmed=0;log_event link_lost;return
+ fi
+ [ $((now-since)) -ge 25 ] && [ "$now" -ge "$next" ] || return
+ if ! gate || ! registered;then confirmed=0;return;fi
+ if [ "$confirmed" = 0 ];then confirmed=$now;return;fi
+ [ $((now-confirmed)) -ge 5 ] || return
+ confirmed=0
+ repair; rc=$?
+ [ "$rc" != 1 ] || return
+ tries=$((tries+1))
+ case "$tries" in 1) next=$((now+120));;2) next=$((now+300));;*) next=$((now+900));;esac
+ if [ "$rc" = 0 ];then log_event requested;else log_event failed;fi
+ /usr/sbin/q10-diag cell >/dev/null 2>&1 || :
+}
+run() {
+ mkdir -p /var/lock "$dir"
+ while sleep 5;do
+  read -r now rest </proc/uptime || continue
+  now=${now%%.*}
+  [ "$now" -ge 90 ] || continue
+  obs=$(observe)
+  tick
+ done
+}
+run

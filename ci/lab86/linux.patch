@@ -1,0 +1,1202 @@
+--- a/drivers/misc/mediatek/ccci_util/ccci_util_lib_fo.c
++++ b/drivers/misc/mediatek/ccci_util/ccci_util_lib_fo.c
+@@ -805,7 +805,12 @@
+ 		return;
+ 	}
+ 
+-	find_ccci_tag_inf("hdr_tbl_inf", (char *)md_inf, sizeof(md_inf));
++	if (md_num < 1 || md_num > ARRAY_SIZE(md_inf) ||
++	    find_ccci_tag_inf("hdr_tbl_inf", (char *)md_inf, sizeof(md_inf)) <
++	    md_num * (int)sizeof(*md_inf)) {
++		s_g_lk_load_img_status |= LK_LOAD_MD_ERR_LK_INFO_FAIL;
++		return;
++	}
+ 	CCCI_UTIL_INF_MSG("md_num:%d\n", md_num);
+ 	curr = md_inf;
+ 
+@@ -823,7 +828,7 @@
+ 		CCCI_UTIL_INF_MSG("=============================\n");
+ 		#endif
+ 		md_id = (int)curr->md_id;
+-		if ((md_id < MAX_MD_NUM_AT_LK)
++		if ((unsigned int)md_id < MAX_MD_NUM_AT_LK
+ 				&& (md_resv_mem_size[md_id] == 0)) {
+ 			md_resv_mem_size[md_id] = curr->size;
+ 			md_resv_mem_addr[md_id] = (phys_addr_t)curr->base_addr;
+@@ -1138,50 +1143,7 @@
+ 	return 0;
+ }
+ 
+-static void dump_retrieve_info(void)
+-{
+-	int retrieve_num = 0, i;
+-	u64 array[2] = {0}, md1_mem_addr;
+-	char buf[32];
+-	int ret = 0;
+-	int free_in_kernel = -1;
+-
+-	md1_mem_addr =  md_resv_mem_addr[MD_SYS1];
+-
+-	if (find_ccci_tag_inf("retrieve_num",
+-			(char *)&retrieve_num, (int)sizeof(int)) < 0) {
+-		CCCI_UTIL_ERR_MSG("get retrieve_num failed.\n");
+-		return;
+-	}
+-
+-	CCCI_UTIL_INF_MSG("retrieve number is %d.\n", retrieve_num);
+-
+-	for (i = 0; i < retrieve_num; i++) {
+-		snprintf(buf, 32, "retrieve%d", i);
+-		if (find_ccci_tag_inf(buf,
+-				(char *)&array, sizeof(array))) {
+-			CCCI_UTIL_INF_MSG(
+-				"AP view(0x%llx ~ 0x%llx), MD view(0x%llx ~ 0x%llx)\n",
+-				array[0], array[0] + array[1],
+-				array[0] - md1_mem_addr,
+-				array[0] + array[1] - md1_mem_addr);
+-
+-			if (find_ccci_tag_inf("free_in_kernel",
+-					(char *)&free_in_kernel, sizeof(int))
+-					&& free_in_kernel == 1) {
+-				ret = free_reserved_memory(array[0],
+-						array[0] + array[1]);
+-				CCCI_UTIL_INF_MSG(
+-				"free_reserved_memory result=%d\n",
+-				ret);
+-			} else {
+-				CCCI_UTIL_INF_MSG(
+-					"no free_in_kernel found, free_in_kernel=%d\n",
+-					free_in_kernel);
+-			}
+-		}
+-	}
+-}
++#include "q77-retrieve.inc"
+ 
+ static int __init collect_lk_boot_arguments(void)
+ {
+@@ -1221,10 +1183,10 @@
+ 	parse_option_setting_from_lk();
+ 	parse_mpu_setting();
+ 	md_mem_info_parsing();
+-	dump_retrieve_info();
+ 	md_chk_hdr_info_parse();
+ 	share_memory_info_parsing();
+ 	verify_md_enable_setting();
++	q77_retrieve(node);
+ 
+ 	s_g_lk_load_img_status |= LK_LOAD_MD_EN;
+ 	s_g_curr_ccci_fo_version = CCCI_FO_VER_02;
+--- a/drivers/misc/mediatek/ccmni/ccmni.c
++++ b/drivers/misc/mediatek/ccmni/ccmni.c
+@@ -30,6 +30,7 @@
+ #include <net/addrconf.h>
+ #include <net/arp.h>
+ #include <net/ip.h>
++#include <net/gro.h>
+ #include <net/ip6_checksum.h>
+ #include <net/ipv6.h>
+ #include <net/sch_generic.h>
+@@ -569,6 +570,15 @@
+ 	return ret;
+ }
+ 
++/* Q10: WQ GRO has no napi_complete_done() to drain rx_list.
++ * The timer path and DPMAIF RX_FLUSH run under the same BH lock.
++ * Flush held skbs first, then deliver the short final batch. */
++static inline void ccmni_wq_complete(struct napi_struct *napi)
++{
++	napi_gro_flush(napi, false);
++	gro_normal_list(napi);
++}
++
+ static void ccmni_gro_flush(struct ccmni_instance *ccmni)
+ {
+ 	struct timespec64 curr_time, diff;
+@@ -582,7 +592,7 @@
+ 		ktime_get_real_ts64(&(curr_time));
+ 		diff = timespec64_sub(curr_time, ccmni->flush_time);
+ 		if ((diff.tv_sec > 0) || (diff.tv_nsec > gro_flush_timer)) {
+-			napi_gro_flush(ccmni->napi, false);
++			ccmni_wq_complete(ccmni->napi);
+ 			ktime_get_real_ts64(&ccmni->flush_time);
+ 		}
+ 	}
+@@ -716,26 +726,15 @@
+ 		return CCMNI_TXQ_NORMAL;
+ }
+ 
++extern void q43_ccmni_stats(struct rtnl_link_stats64 *storage, unsigned int channel);
+ static void ccmni_get_stats64(struct net_device *dev,
+-		struct rtnl_link_stats64 *storage) {
+-#ifdef CONFIG_HW_NAT
+-	if (ppe_get_dev_stats) {
+-		struct rtnl_link_stats64 ppe_stats = {0};
+-
+-		if (ppe_get_dev_stats(dev, &ppe_stats) != 1) {
+-			pr_err("%s: %s ppe_get_dev_stats returns err.\n", __func__,
+-					dev->name);
+-			return;
+-		}
+-
+-		dev->stats.rx_packets += ppe_stats.rx_packets;
+-		dev->stats.tx_packets += ppe_stats.tx_packets;
+-		dev->stats.rx_bytes += ppe_stats.rx_bytes;
+-		dev->stats.tx_bytes += ppe_stats.tx_bytes;
+-		dev->stats.multicast += ppe_stats.multicast;
+-	}
+-#endif
+-	netdev_stats_to_stats64(storage, &dev->stats);
++                             struct rtnl_link_stats64 *storage)
++{
++    netdev_stats_to_stats64(storage, &dev->stats);
++    if (dev_net(dev) == &init_net) {
++        if (!strcmp(dev->name, "ccmni2")) q43_ccmni_stats(storage, 2);
++        else if (!strcmp(dev->name, "ccmni3")) q43_ccmni_stats(storage, 3);
++    }
+ }
+ 
+ static int ccmni_open(struct net_device *dev)
+@@ -2054,7 +2053,8 @@
+ 		if (ccmni_is_skb_gro(skb)) {
+ 			preempt_disable();
+ 			spin_lock_bh(ccmni->spinlock);
+-			napi_gro_receive(ccmni->napi, skb);
++			if (napi_gro_receive(ccmni->napi, skb) == GRO_NORMAL)
++				gro_normal_list(ccmni->napi);
+ 			ccmni_gro_flush(ccmni);
+ 			spin_unlock_bh(ccmni->spinlock);
+ 			preempt_enable();
+@@ -2117,7 +2117,7 @@
+ 		preempt_disable();
+ 		spin_lock_bh(ccmni->spinlock);
+ 		ccmni->rx_gro_cnt++;
+-		napi_gro_flush(ccmni->napi, false);
++		ccmni_wq_complete(ccmni->napi);
+ 		spin_unlock_bh(ccmni->spinlock);
+ 		preempt_enable();
+ 		break;
+--- a/drivers/misc/mediatek/eccci/fsm/mdee_dumper_v5.c
++++ b/drivers/misc/mediatek/eccci/fsm/mdee_dumper_v5.c
+@@ -621,6 +621,21 @@
+ 	case MD_EX_CLASS_CUSTOM:
+ 		md_ee_set_fatal_para(&brief_info->info.fatalerr,
+ 			&debug_info->dump_fatal, debug_info->type);
++		/* Exception-only, numeric v5 fields. code1 is NOT ex_type.
++		 * Do not copy MD text or dereference modem addresses. */
++		CCCI_ERROR_LOG(md_id, FSM,
++			"q80ee class=%u type=%04X code=%08X/%08X/%08X\n",
++			debug_info->type, debug_info->ex_type,
++			debug_info->dump_fatal.err_code1,
++			debug_info->dump_fatal.err_code2,
++			debug_info->dump_fatal.err_code3);
++		CCCI_ERROR_LOG(md_id, FSM,
++			"q80reg pc=%08X addr=%08X lr=%08X cause=%08X status=%08X\n",
++			debug_info->dump_fatal.error_pc,
++			debug_info->dump_fatal.error_address,
++			brief_info->info.fatalerr.error_lr,
++			brief_info->info.fatalerr.error_cause,
++			brief_info->info.fatalerr.error_status);
+ 		break;
+ 	}
+ 	/* ======== ELM status ========= */
+--- a/drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.c
++++ b/drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.c
+@@ -2039,6 +2039,8 @@
+ 	return pit_cnt;
+ }
+ 
++#include "q77-rx.inc"
++
+ static int dpmaif_alloc_med_rx_buf(struct dpmaif_bat_request *bat_req,
+ 		unsigned char q_num, unsigned int buf_cnt, unsigned int skb_idx, int blocking)
+ {
+@@ -2064,8 +2066,7 @@
+ 	/*Set buffer to be used*/
+ 	for (i = 0 ; i < buf_cnt ; i++) {
+ fast_retry:
+-		new_skb = __dev_alloc_skb(bat_req->pkt_buf_sz,
+-			(blocking ? GFP_KERNEL : GFP_ATOMIC));
++		new_skb = q77_new_head(bat_req->pkt_buf_sz, blocking);
+ 		if (unlikely(!new_skb && !blocking && count++ < 20))
+ 			goto fast_retry;
+ 		else if (unlikely(!new_skb)) {
+@@ -2086,11 +2087,11 @@
+ 				DMA_FROM_DEVICE);
+ 		if (dma_mapping_error(ccci_md_get_dev_by_id(dpmaif_ctrl->md_id),
+ 			data_base_addr)) {
+-			ccci_free_skb(new_skb);
++			atomic64_inc(&q77_head.map_fail);
+ 			CCCI_ERROR_LOG(dpmaif_ctrl->md_id, TAG,
+ 				"error dma mapping\n");
+ 			ret = DMA_MAPPING_ERR;
+-			ccci_free_skb(new_skb);
++			dev_kfree_skb_any(new_skb);
+ 			break;
+ 		}
+ 
+@@ -2102,6 +2103,8 @@
+ 		cur_skb->skb = new_skb;
+ 		cur_skb->data_phy_addr = data_base_addr;
+ 		cur_skb->data_len = skb_data_size(new_skb);
++		WRITE_ONCE(q77_heads[cur_bat_idx], new_skb->head_frag ?
++			   q77_page_tag(virt_to_head_page(new_skb->head)) : 1);
+ 		cur_bat_idx = ringbuf_get_next_idx(bat_req->bat_size_cnt,
+ 				cur_bat_idx, 1);
+ 	}
+@@ -2146,7 +2149,7 @@
+ 	for (i = 0; i < buf_cnt; i++) {
+ 
+ 		/* Alloc a new receive buffer */
+-		data = netdev_alloc_frag(size);/* napi_alloc_frag(size) */
++		data = q77_new_frag(size);
+ 		if (!data) {
+ 			ret = LOW_MEMORY_BAT; /*-ENOMEM;*/
+ 			break;
+@@ -2163,7 +2166,8 @@
+ 			data_base_addr)) {
+ 			CCCI_ERROR_LOG(dpmaif_ctrl->md_id, TAG,
+ 				"error dma mapping\n");
+-			put_page(virt_to_head_page(data));
++			atomic64_inc(&q77_frag.map_fail);
++			put_page(page);
+ 			ret = DMA_MAPPING_ERR;
+ 			break;
+ 		}
+@@ -2180,6 +2184,7 @@
+ 		cur_page->data_phy_addr = data_base_addr;
+ 		cur_page->offset = offset;
+ 		cur_page->data_len = bat_req->pkt_buf_sz;
++		WRITE_ONCE(q77_frags[cur_bat_idx], q77_page_tag(page));
+ 
+ 		cur_bat_idx = ringbuf_get_next_idx(bat_req->bat_size_cnt,
+ 				cur_bat_idx, 1);
+@@ -2252,6 +2257,7 @@
+ 		return ret;
+ END:
+ 	cur_skb->skb = NULL;
++	WRITE_ONCE(q77_heads[skb_idx], 0);
+ 	ret = dpmaif_alloc_med_rx_buf(&rxq->bat_req, rxq->index, 1, skb_idx, blocking);
+ 	if (ret < 0) {
+ #ifdef DPMAIF_DEBUG_LOG
+@@ -2385,6 +2391,7 @@
+ 		return ret;
+ 	}
+ 
++	WRITE_ONCE(q77_frags[pageId], 0);
+ 	ret = dpmaif_alloc_med_rx_frag(bat_req, rxq->index, 1,
+ 		(pkt_inf_t->buffer_id|((pkt_inf_t->h_bid)<<13)), blocking);
+ 	if (ret < 0) {
+@@ -3378,6 +3385,11 @@
+ 	}
+ 	ccci_h = *(struct ccci_header *)skb->data;
+ 	skb_pull(skb, sizeof(struct ccci_header));
++	{
++		extern void q54_dpmaif(const struct sk_buff *, u32, u32, bool);
++		q54_dpmaif(skb, ccci_h.data[0], txq->index,
++			     remain_cnt < txq->drb_size_cnt / 8);
++	}
+ #if defined(CONFIG_HW_NAT) && defined(_DPMAIF_MED_SUPPORT_)
+ 	if (ppe_hook_tx_modem) {
+ 		ppe_hook_tx_modem(skb, 0, ccci_h.data[0]); //to-do
+@@ -4740,6 +4752,13 @@
+ 		}
+ 	}
+ #endif
++	/* Drop cache bias only. In-flight skbs keep their own references. */
++	q77_drain(&q77_head);
++	q77_drain(&q77_frag);
++	for (j = 0; j < DPMAIF_DL_BAT_ENTRY_SIZE; j++) {
++		WRITE_ONCE(q77_heads[j], 0);
++		WRITE_ONCE(q77_frags[j], 0);
++	}
+ 	memset(rxq->pit_base, 0,
+ 		(rxq->pit_size_cnt * sizeof(struct dpmaifq_normal_pit)));
+ 	memset(rxq->bat_req.bat_base, 0,
+@@ -5377,6 +5396,8 @@
+ 			ret);
+ 		return ret;
+ 	}
++	if (!proc_create_single("q10_rx_mem", 0400, NULL, q77_show))
++		pr_warn("Q10 RX counters unavailable\n");
+ #else
+ 	CCCI_ERROR_LOG(-1, TAG, "dpmaif not support");
+ #endif
+--- a/drivers/net/q10ppe/Makefile
++++ b/drivers/net/q10ppe/Makefile
+@@ -1,3 +1,3 @@
+ obj-y += q10_ppe.o
+ q10_ppe-y := hook_base.o hook_ext.o ra_nat.o foe_fdb.o util.o hwnat_ioctl.o mcast_tbl.o hnat_dbg_proc.o hnat_common.o
+-ccflags-y += -I$(src) -DCONFIG_RA_HW_NAT -DCONFIG_RA_NAT_HW -DCONFIG_ARCH_COLGIN -DCONFIG_RA_HW_NAT_TBL_32K -DCONFIG_RA_HW_NAT_HASH1 -DCONFIG_EDMA_RX
++ccflags-y += -I$(src) -DCONFIG_RA_HW_NAT -DCONFIG_RA_NAT_HW -DCONFIG_ARCH_COLGIN -DCONFIG_RA_HW_NAT_TBL_32K -DCONFIG_RA_HW_NAT_HASH1 -DCONFIG_EDMA_RX -DCONFIG_RA_HW_NAT_IPV6
+--- a/drivers/net/q10ppe/arbitrate.inc
++++ b/drivers/net/q10ppe/arbitrate.inc
+@@ -90,7 +90,7 @@
+ 	u32 cookie;
+ 	u16 key;
+ 	u8 stage, large_up, large_down;
+-	bool retried, udp_grace, initial, advanced, usb_tcp;
++	bool retried, udp_grace, initial, advanced, usb_tcp, extended;
+ 	unsigned long expires;
+ };
+ enum { Q29_EMPTY, Q29_WAIT, Q29_BOUND, Q29_SOFTWARE };
+@@ -108,6 +108,7 @@
+ 	       (q48_wan == 3 && !strcmp(name, "ccmni3"));
+ }
+ 
++#include "grace.inc"
+ static bool q29_reserve(struct q29_slot *s, u32 id, unsigned long now,
+ 			bool allow, bool live, bool udp)
+ {
+@@ -128,10 +129,15 @@
+ 			return true;
+ 		if (s->retried)
+ 			atomic64_inc(&q33_retry_sw);
+-		if (allow)
++		if (allow && s->generation == q48_generation) {
+ 			atomic64_inc(&q32_wait_timeout);
+-		else
++			atomic64_inc(udp ? &q71_udp_timeout : &q71_tcp_timeout);
++			if (s->extended) atomic64_inc(&q71_expired);
++		} else {
++			if (s->generation != q48_generation) atomic64_inc(&q71_generation);
++			if (s->extended) atomic64_inc(&q71_cancelled);
+ 			atomic64_inc(&q32_wait_cancel);
++		}
+ 		atomic64_inc(&q29_return);
+ 		s->stage = Q29_SOFTWARE;
+ 		s->expires = now + HZ;
+@@ -283,6 +289,10 @@
+ 			allow = false;
+ 		}
+ 	}
++	/* Do not change admission, ownership or the existing upload budget. */
++	if (allow && !udp && s->stage == Q29_WAIT && time_after_eq(jiffies, s->expires))
++		q71_extend(s, id, jiffies, allow, udp, th, off, len,
++			   READ_ONCE(ct->proto.tcp.state) == TCP_CONNTRACK_ESTABLISHED);
+ 	skip = q29_reserve(s, id, jiffies, allow, live, udp);
+ 	if (allow && skip && udp && t->dst.u.all == htons(443) &&
+ 	    s->stage == Q29_WAIT && s->cookie == id && s->generation == q48_generation)
+--- a/drivers/net/q10ppe/egress.inc
++++ b/drivers/net/q10ppe/egress.inc
+@@ -99,6 +99,7 @@
+ 			if (v6) atomic64_inc(&q32_v6_bind);
+ 			if (!udp && server != 443)
+ 				atomic64_inc(&q32_non443_bind);
++			if (slot->extended) atomic64_inc(&q71_bound);
+ 			if (slot->retried) atomic64_inc(&q33_rebound);
+ 			slot->key = tag->foe_entry_num;
+ 			slot->stage = Q29_BOUND;
+--- a/drivers/net/q10ppe/hnat_common.c
++++ b/drivers/net/q10ppe/hnat_common.c
+@@ -2693,7 +2693,7 @@
+ 
+ #endif /* CONFIG_EDMA_RX */
+ 
+-	pr_info("%s, FOE_AI(skb):0x%x, FOE_SP(skb):%d, pse_port:%d\n", __func__, FOE_AI(skb), FOE_SP(skb), pse_port);
++	pr_debug("%s, FOE_AI(skb):0x%x, FOE_SP(skb):%d, pse_port:%d\n", __func__, FOE_AI(skb), FOE_SP(skb), pse_port);
+ 
+ 	if (fe_feature & HNAT_QDMA) {
+ 		set_ppe_qid(skb, entry);
+@@ -3375,12 +3375,8 @@
+ 		ppe_flow_set |= (BIT_IPV4_NAT_FRAG_EN | BIT_UDP_IP4F_NAT_EN);	/* ip fragment */
+ 		ppe_flow_set |= (BIT_IPV4_HASH_GREK);
+ 		if (fe_feature & HNAT_IPV6) {
+-			ppe_flow_set |=
+-			    (BIT_IPV4_DSL_EN | BIT_IPV6_6RD_EN | BIT_IPV6_3T_ROUTE_EN |
+-			     BIT_IPV6_5T_ROUTE_EN);
+-			/* ppe_flow_set |= (BIT_IPV6_HASH_FLAB); // flow label */
+-			ppe_flow_set |= (BIT_IPV6_HASH_GREK);
+-			ppe_flow_set |= (BIT_IPV4_464XLAT_EN);
++			/* Native routed IPv6 with TCP/UDP ports only. */
++			ppe_flow_set |= BIT_IPV6_5T_ROUTE_EN;
+ 		}
+ 
+ 	} else {
+--- a/drivers/net/q10ppe/q10-edma.inc
++++ b/drivers/net/q10ppe/q10-edma.inc
+@@ -514,6 +514,7 @@
+ 		goto done;
+ 	}
+ 	if (!qflow(skb, f, rx, NULL, &held, 0)) {
++		q73_isolate_tcp(rx, &snapshot, skb->data);
+ 		if (!rx->soft) atomic64_inc(&qbadout);
+ 		dev_kfree_skb_any(skb);
+ 		goto done;
+--- a/drivers/net/q10ppe/q10-init.inc
++++ b/drivers/net/q10ppe/q10-init.inc
+@@ -129,6 +129,18 @@
+ 	return len;
+ }
+ static const struct proc_ops q54_ops = { .proc_write = q54_write };
++static ssize_t q71_write(struct file *file, const char __user *buf, size_t len, loff_t *off)
++{
++	char v[2];
++
++	if (!capable(CAP_NET_ADMIN) || !capable(CAP_SYS_ADMIN)) return -EPERM;
++	if (!len || len > sizeof(v)) return -EINVAL;
++	if (copy_from_user(v, buf, len)) return -EFAULT;
++	if (v[0] < '0' || v[0] > '6' || (len == 2 && v[1] != '\n')) return -EINVAL;
++	WRITE_ONCE(q71_grace, v[0] - '0');
++	return len;
++}
++static const struct proc_ops q71_ops = { .proc_write = q71_write };
+ static ssize_t q33_write(struct file *file, const char __user *buf, size_t len, loff_t *off)
+ {
+ 	char v[2];
+@@ -284,7 +296,11 @@
+ 	seq_printf(s, "usb_flood=%lld usb_grace=%lld usb_fallback=%lld\n",
+ 		   atomic64_read(&q52_usb_flood), atomic64_read(&q52_usb_grace),
+ 		   atomic64_read(&q52_usb_fallback));
+-	seq_printf(s, "lab=56 not_ready=%lld layout=%lld index=%lld empty=%lld busy=%lld nonhost=%lld\n",
++	seq_printf(s, "ct4_retired=%lld ct4_drained=%lld\n",
++		   atomic64_read(&q68_retired), atomic64_read(&q68_drained));
++	seq_printf(s, "ct6_retired=%lld ct6_drained=%lld\n",
++		   atomic64_read(&q73_retired6), atomic64_read(&q73_drained6));
++	seq_printf(s, "lab=86 not_ready=%lld layout=%lld index=%lld empty=%lld busy=%lld nonhost=%lld\n",
+ 		   atomic64_read(&qnotready), atomic64_read(&qlayout), atomic64_read(&qindex),
+ 		   atomic64_read(&qempty), atomic64_read(&qbusy), atomic64_read(&qnonhost));
+ 	seq_printf(s, "bid_mismatch=%lld rate_hits=%lld eligible=%lld\n",
+@@ -310,6 +326,11 @@
+ 	seq_printf(s, "tcp_checks=%lld non443_bound=%lld non443_queued=%lld\n",
+ 		atomic64_read(&q32_tcp_checks), atomic64_read(&q32_non443_bind),
+ 		atomic64_read(&q32_non443_queue));
++	seq_printf(s, "tcp_grace=%u wait_extended=%lld wait_bound=%lld wait_expired=%lld wait_aborted=%lld\n",
++		   READ_ONCE(q71_grace), atomic64_read(&q71_extended), atomic64_read(&q71_bound),
++		   atomic64_read(&q71_expired), atomic64_read(&q71_cancelled));
++	seq_printf(s, "tcp_timeout=%lld udp_timeout=%lld wait_generation=%lld\n",
++		   atomic64_read(&q71_tcp_timeout), atomic64_read(&q71_udp_timeout), atomic64_read(&q71_generation));
+ 	seq_printf(s, "wait_timeout=%lld wait_cancel=%lld bound_lost=%lld established_return=%lld\n",
+ 		atomic64_read(&q32_wait_timeout), atomic64_read(&q32_wait_cancel),
+ 		atomic64_read(&q32_lost), atomic64_read(&q32_live_return));
+@@ -516,6 +537,7 @@
+ 	proc_create_single("q10_ppe_status", 0400, NULL, qstatus);
+ 	proc_create_single("q10_ppe_snapshot", 0400, NULL, q6sample);
+ 	proc_create("q10_ppe_up_probe", 0200, NULL, &q54_ops);
++	proc_create("q10_ppe_tcp_grace", 0200, NULL, &q71_ops);
+ 	proc_create("q10_ppe_profile", 0200, NULL, &q33_ops);
+ 	proc_create("q10_ppe_enable", 0200, NULL, &qops);
+ 	return platform_driver_register(&qdriver);
+--- a/drivers/net/q10ppe/selftest.inc
++++ b/drivers/net/q10ppe/selftest.inc
+@@ -23,7 +23,7 @@
+ 	    !IS_MAGIC_TAG_PROTECT_VALID_HEAD(copy)) goto done;
+ 	skb_ext_del(copy, SKB_EXT_Q10_PPE);
+ 	if (q19_get(copy) || !q19_get(clone)) goto done;
+-	pr_info("Q10 PPE Lab25: metadata selftest OK\n");
++	pr_info("Q10 PPE Lab56: metadata selftest OK\n");
+ 	rc = 0;
+ done:
+ 	kfree_skb(copy);
+--- a/drivers/net/q10ppe/tail.inc
++++ b/drivers/net/q10ppe/tail.inc
+@@ -4,7 +4,7 @@
+ enum q30_reason {
+ 	Q30_OK, Q30_CONTROL, Q30_UNSYNCED, Q30_EXPIRED, Q30_BUDGET,
+ 	Q30_RETIRED, Q30_TX, Q30_IDENTITY, Q30_OTHER, Q34_UDP_ZERO, Q34_UDP_LENGTH,
+-	Q35_CLOSED, Q35_DRAIN, Q51_USB_GONE, Q52_HANDOFF, Q53_RECENT6, Q53_RETIRED6, Q55_WIFI_GONE
++	Q35_CLOSED, Q35_DRAIN, Q51_USB_GONE, Q52_HANDOFF, Q53_RECENT6, Q53_RETIRED6, Q55_WIFI_GONE, Q68_ORPHAN
+ };
+ struct q28_event {
+ 	u32 channel, family, failure, observed_serial;
+@@ -14,20 +14,17 @@
+ 	bool late, soft, non443, udp, v6, early_close, late_close;
+ };
+ struct q28_recent {
+-	u32 channel;
+-	u32 key, cookie, path, budget, serial;
+-	unsigned long expires;
+-	bool valid, owner;
+-	u32 seq, data_bytes;
+-	bool seq_valid;
+-	/* A tombstone only classifies discarded IPv4 frames. Never forward
+-	 * from it. q30_bind clears it even when a FOE index is reused. */
+-	bool closed, drain_valid, early6;
+-	u32 src, dst, ports, wan, wan_port;
+-	bool v6, udp;
+-	u32 addr6[8];
+-	unsigned long drain_until;
++	unsigned long expires, drain_until;
++	u32 channel, cookie, path, serial, seq, data_bytes, ports;
++	u16 key, budget;
++	bool valid, owner, seq_valid, closed, drain_valid, early6, v6, udp;
++	/* Discard-only identity, selected by v6. Never used for delivery. */
++	union {
++		struct { u32 src, dst, wan, wan_port; };
++		u32 addr6[8];
++	};
+ };
++static_assert(FOE_4TB_SIZ <= 65536 && sizeof(struct q28_recent) == 88);
+ static struct q28_recent q28_slots[FOE_4TB_SIZ];
+ static DEFINE_SPINLOCK(q28_lock);
+ static struct q28_event q28_last, q30_first, q30_drop;
+@@ -49,6 +46,7 @@
+ static bool q30_saved;
+ /* One full primary RX ring. This is a per-flow ceiling, not a fault threshold. */
+ #define Q30_TAIL_MAX 512
++static_assert(Q30_TAIL_MAX <= 65535);
+ /* No refresh from late frames. A previous, validated established packet
+  * must precede every tail burst, including payload-free ACKs. */
+ #define Q43_TAIL_MS 1000
+--- a/drivers/net/q10ppe/usb.inc
++++ b/drivers/net/q10ppe/usb.inc
+@@ -8,11 +8,12 @@
+ };
+ struct q51_usb {
+ 	struct q51_id id;
++	unsigned long until;
+ 	u32 serial, cookie, path;
+-	unsigned long until;
+ 	u8 mac[ETH_ALEN];
+-	bool gone, handoff;
++	bool gone, handoff, orphan;
+ };
++static_assert(sizeof(struct q51_usb) == 80);
+ static struct q51_usb q51_usb[FOE_4TB_SIZ];
+ static DECLARE_BITMAP(q51_bound, FOE_4TB_SIZ);
+ static atomic64_t q51_unplug, q51_retired, q51_changed;
+@@ -196,6 +197,7 @@
+ 	return get_unaligned_be32(p) == id->ports;
+ }
+ 
++#include "orphan.inc"
+ static bool q52_retired_rx(struct q28_event *rx, const struct foe_entry *snap, const u8 *data)
+ {
+ 	u32 k = rx->key;
+@@ -208,7 +210,7 @@
+ 	spin_lock_bh(&qbind_lock);
+ 	if (!q51_same(k, u) || !q51_wire(u, data, rx->len)) goto out;
+ 	if (u->gone) {
+-		if (u->path == 2 && !u->handoff &&
++		if ((u->orphan || (u->path == 2 && !u->handoff)) &&
+ 		    (rx->observed_serial != u->serial || q29_keys[k] ||
+ 		     test_bit(k, q51_bound))) goto out;
+ 		if (!time_before(jiffies, u->until) ||
+@@ -224,7 +226,11 @@
+ 		if (!drop) goto out;
+ 	}
+ 	rx->soft = true;
+-	rx->drop_code = u->handoff ? Q52_HANDOFF : u->path == 2 ? Q55_WIFI_GONE : Q51_USB_GONE;
++	if (u->orphan) {
++		rx->serial = u->serial;
++		atomic64_inc(u->id.family == 6 ? &q73_drained6 : &q68_drained);
++	}
++	rx->drop_code = u->orphan ? Q68_ORPHAN : u->handoff ? Q52_HANDOFF : u->path == 2 ? Q55_WIFI_GONE : Q51_USB_GONE;
+ 	drop = true;
+ out:
+ 	spin_unlock_bh(&qbind_lock);
+--- a/drivers/usb/mtu3/mtu3.h
++++ b/drivers/usb/mtu3/mtu3.h
+@@ -350,6 +350,7 @@
+ 	enum usb_device_speed speed;
+ 
+ 	unsigned is_active:1;
++	unsigned q10_host_seen:1;
+ 	unsigned may_wakeup:1;
+ 	unsigned is_self_powered:1;
+ 	unsigned test_mode:1;
+--- a/drivers/usb/mtu3/mtu3_core.c
++++ b/drivers/usb/mtu3/mtu3_core.c
+@@ -736,6 +736,8 @@
+ 	mtu3_dbg_trace(mtu->dev, "link speed %s",
+ 		       usb_speed_string(udev_speed));
+ 
++	if (udev_speed != USB_SPEED_UNKNOWN)
++		mtu->q10_host_seen = 1;
+ 	mtu->g.speed = udev_speed;
+ 	mtu->g.ep0->maxpacket = maxpkt;
+ 	mtu->ep0_state = MU3D_EP0_STATE_SETUP;
+@@ -764,6 +766,8 @@
+ 	trace_mtu3_u3_ltssm_isr(ltssm);
+ 
+ 	if (ltssm & (HOT_RST_INTR | WARM_RST_INTR))
++		mtu->q10_host_seen = 1;
++	if (ltssm & (HOT_RST_INTR | WARM_RST_INTR))
+ 		mtu3_gadget_reset(mtu);
+ 
+ 	if (ltssm & VBUS_FALL_INTR) {
+@@ -800,6 +804,8 @@
+ 	if (u2comm & RESUME_INTR)
+ 		mtu3_gadget_resume(mtu);
+ 
++	if (u2comm & RESET_INTR)
++		mtu->q10_host_seen = 1;
+ 	if (u2comm & RESET_INTR)
+ 		mtu3_gadget_reset(mtu);
+ 
+--- a/drivers/usb/mtu3/mtu3_dr.c
++++ b/drivers/usb/mtu3/mtu3_dr.c
+@@ -10,6 +10,7 @@
+ #include "mtu3.h"
+ #include "mtu3_dr.h"
+ #include "mtu3_debug.h"
++#include "../../q10/usb-board.h"
+ 
+ #define USB2_PORT 2
+ #define USB3_PORT 3
+@@ -262,6 +263,37 @@
+ 
+ /* The switch core serializes .set and .get. NONE is a physical stop with
+  * the port disconnected. Preserve gadget binding and the pullup request. */
++/* One board controller. Only the power worker may request this synchronous
++ * guarded transition. Physical detach and normal role changes bypass it. */
++static struct task_struct *q10_idle_caller;
++int q10_mtu3_pause_idle(struct usb_role_switch *sw)
++{
++	int ret;
++	if (cmpxchg(&q10_idle_caller, NULL, current))
++		return -EBUSY;
++	ret = usb_role_switch_set_role(sw, USB_ROLE_NONE);
++	WRITE_ONCE(q10_idle_caller, NULL);
++	return ret;
++}
++
++static bool q10_bus_busy(struct mtu3 *mtu)
++{
++	void __iomem *base = mtu->mac_base;
++
++	/* Called under the same spinlock as the link/reset IRQ and stop.
++	 * Include pending, unhandled bus events and the current link. */
++	if (!mtu->is_active || !mtu->softconnect || !mtu->gadget_driver ||
++	    mtu->q10_host_seen || mtu->g.speed != USB_SPEED_UNKNOWN ||
++	    mtu->g.state >= USB_STATE_DEFAULT)
++		return true;
++	if (SSUSB_DEV_SPEED(mtu3_readl(base, U3D_DEVICE_CONF)) ||
++	    (mtu3_readl(base, U3D_DEV_LINK_INTR) & SSUSB_DEV_SPEED_CHG_INTR) ||
++	    (mtu3_readl(base, U3D_COMMON_USB_INTR) & RESET_INTR))
++		return true;
++	return mtu->u3_capable && (mtu3_readl(base, U3D_LTSSM_INTR) &
++				 (HOT_RST_INTR | WARM_RST_INTR));
++}
++
+ static int q10_none(struct ssusb_mtk *ssusb)
+ {
+ 	struct mtu3 *mtu = ssusb->u3d;
+@@ -270,6 +302,8 @@
+ 	u32 mask = SSUSB_U2_PORT_DIS | SSUSB_U2_PORT_PDN;
+ 	int ret;
+ 
++	if (ssusb->is_host && READ_ONCE(q10_idle_caller) == current)
++		return -EBUSY;
+ 	if (ssusb->is_host) {
+ 		ret = ssusb_set_vbus(&ssusb->otg_switch, 0);
+ 		if (ret)
+@@ -287,6 +321,10 @@
+ 		spin_unlock_irqrestore(&mtu->lock, flags);
+ 	}
+ 	spin_lock_irqsave(&mtu->lock, flags);
++	if (READ_ONCE(q10_idle_caller) == current && q10_bus_busy(mtu)) {
++		spin_unlock_irqrestore(&mtu->lock, flags);
++		return -EBUSY;
++	}
+ 	if (mtu->is_active) {
+ 		if (mtu->g.speed != USB_SPEED_UNKNOWN) {
+ 			mtu3_gadget_disconnect(mtu);
+@@ -328,6 +366,7 @@
+ 		ret = switch_port_to_device(ssusb);
+ 		if (!ret) {
+ 			spin_lock_irqsave(&mtu->lock, flags);
++			mtu->q10_host_seen = 0;
+ 			mtu3_start(mtu);
+ 			spin_unlock_irqrestore(&mtu->lock, flags);
+ 		}
+@@ -337,7 +376,7 @@
+ 	if (ret)
+ 		q10_none(ssusb);
+ out:
+-	dev_info(ssusb->dev, "Lab25 role %d completed rc=%d\n", role, ret);
++	dev_info(ssusb->dev, "Lab56 role %d completed rc=%d\n", role, ret);
+ 	pm_runtime_put(ssusb->dev);
+ 	return ret;
+ }
+--- a/drivers/usb/mtu3/mtu3_host.c
++++ b/drivers/usb/mtu3/mtu3_host.c
+@@ -350,7 +350,7 @@
+ 
+ 	ret = ssusb_host_setup(ssusb);
+ 	if (ret) {
+-		dev_warn(parent_dev, "Lab25 host clocks unavailable rc=%d\n", ret);
++		dev_warn(parent_dev, "Lab56 host clocks unavailable rc=%d\n", ret);
+ 		return ssusb->dr_mode == USB_DR_MODE_OTG ? 0 : ret;
+ 	}
+ 
+@@ -369,7 +369,7 @@
+ 		if (pdev)
+ 			put_device(&pdev->dev);
+ 		of_node_put(child);
+-		dev_info(parent_dev, "Lab25 xHCI boot bound=%d\n", ssusb->q10_host_ready);
++		dev_info(parent_dev, "Lab56 xHCI boot bound=%d\n", ssusb->q10_host_ready);
+ 	}
+ 
+ 	return 0;
+--- a/drivers/usb/mtu3/mtu3_plat.c
++++ b/drivers/usb/mtu3/mtu3_plat.c
+@@ -471,7 +471,7 @@
+ 	pm_runtime_mark_last_busy(dev);
+ 	pm_runtime_put_autosuspend(dev);
+ 	pm_runtime_forbid(dev);
+-	dev_info(dev, "Lab25 built-in MTU3 ready, USB2-only=%d\n", q10_usb2);
++	dev_info(dev, "Lab56 built-in MTU3 ready, USB2-only=%d\n", q10_usb2);
+ 	smp_store_release(&q10_controller_ready, true);
+ 
+ 	return 0;
+--- a/net/bridge/br_device.c
++++ b/net/bridge/br_device.c
+@@ -17,6 +17,7 @@
+ 
+ #include <linux/uaccess.h>
+ #include "br_private.h"
++#include <linux/device.h>
+ 
+ #define COMMON_FEATURES (NETIF_F_SG | NETIF_F_FRAGLIST | NETIF_F_HIGHDMA | \
+ 			 NETIF_F_GSO_MASK | NETIF_F_HW_CSUM)
+@@ -26,9 +27,21 @@
+ 
+ #ifdef CONFIG_HW_NAT
+ extern int q10_lan_egress(struct sk_buff *, struct net_device *);
+-int q10_lan_peer(struct net_device *, const unsigned char *);
++atomic64_t q52_usb_flood = ATOMIC64_INIT(0);
++static bool q52_absent_usb(struct net_device *br, const unsigned char *dest)
++{
++ static const u8 host[ETH_ALEN] = { 2, 0x68, 0x90, 0x10, 0, 2 };
++ struct net_device *u;
++
++ if (!ether_addr_equal(dest, host) || strcmp(br->name, "br-lan") ||
++     dev_net(br) != &init_net) return false;
++ u = dev_get_by_name_rcu(&init_net, "usb0");
++ return !u || !netif_running(u) || !netif_carrier_ok(u) ||
++        netdev_master_upper_dev_get_rcu(u) != br;
++}
++int q10_lan_peer(struct net_device *, const unsigned char *, bool);
+ /* Caller holds RCU. Reject missing, locked, local or non-forwarding entries. */
+-int q10_lan_peer(struct net_device *dev, const unsigned char *addr)
++int q10_lan_peer(struct net_device *dev, const unsigned char *addr, bool admission)
+ {
+  struct net_bridge_fdb_entry *f;
+  struct net_bridge_port *p;
+@@ -41,7 +54,22 @@
+  if (!p || READ_ONCE(p->state) != BR_STATE_FORWARDING ||
+      !netif_running(p->dev) || !netif_carrier_ok(p->dev)) return 0;
+  if (!strcmp(p->dev->name, "usb0")) return 1;
+- if (!strcmp(p->dev->name, "uap0") || !strcmp(p->dev->name, "muap0")) return 2;
++ /* Only USB Ethernet devices enslaved to this bridge. Resolve the
++  * actual driver, not an ethN name which can belong to another port. */
++ if (p->dev->dev.parent && p->dev->dev.parent->bus && !strcmp(p->dev->dev.parent->bus->name, "usb")) {
++  const struct device_driver *driver = READ_ONCE(p->dev->dev.parent->driver);
++  if (driver && !strcmp(driver->name, "r8152")) return 3;
++ }
++ if (!strcmp(p->dev->name, "uap0") || !strcmp(p->dev->name, "muap0")) {
++  if (admission) {
++   unsigned int i, n = READ_ONCE(p->dev->real_num_tx_queues);
++
++   for (i = 0; i < n; i++)
++    if (netif_xmit_stopped(netdev_get_tx_queue(p->dev, i)))
++     return -EAGAIN;
++  }
++  return 2;
++ }
+  return 0;
+ }
+ #endif
+@@ -136,6 +164,13 @@
+ 	} else if ((dst = br_fdb_find_rcu(br, dest, vid)) != NULL) {
+ 		br_forward(READ_ONCE(dst->dst), skb, false, true);
+ 	} else {
++#if IS_ENABLED(CONFIG_HW_NAT)
++		if (unlikely(q52_absent_usb(dev, dest))) {
++			atomic64_inc(&q52_usb_flood);
++			kfree_skb(skb);
++			goto out;
++		}
++#endif
+ 		br_flood(br, skb, BR_PKT_UNICAST, false, true, vid);
+ 	}
+ out:
+--- a/net/netfilter/nf_conntrack_proto_udp.c
++++ b/net/netfilter/nf_conntrack_proto_udp.c
+@@ -109,7 +109,7 @@
+ 		bool stream = false;
+ 
+ 		/* Still active after two seconds? Extend timeout. */
+-		if (time_after(jiffies, ct->proto.udp.stream_ts)) {
++		if (time_after(jiffies, READ_ONCE(ct->proto.udp.stream_ts))) {
+ 			extra = timeouts[UDP_CT_REPLIED];
+ 			stream = (status & IPS_ASSURED) == 0;
+ 		}
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -9,6 +9,9 @@
+ #include <linux/netdevice.h>
+ #include <linux/if_ether.h>
+ #include <net/gso.h>
++#include <net/sch_generic.h>
++#include <linux/etherdevice.h>
++#include <linux/if_bridge.h>
+ #include <net/ip.h>
+ #include <net/ipv6.h>
+ #include <net/ip6_route.h>
+@@ -340,6 +343,21 @@
+ 	if (!outdev)
+ 		return NF_DROP;
+ 
++	/* Q10 Lab74: keep direct cellular replies inside the LAN shaper. */
++	if (netif_is_bridge_port(outdev) &&
++	    (!strcmp(skb->dev->name, "ccmni2") || !strcmp(skb->dev->name, "ccmni3"))) {
++		struct net_device *br = netdev_master_upper_dev_get_rcu(outdev);
++
++		if (br && netif_is_bridge_master(br) && !strcmp(br->name, "br-lan") &&
++		    !br_vlan_enabled(br) && !skb_vlan_tag_present(skb) &&
++		    ether_addr_equal(br->dev_addr, tuplehash->tuple.out.h_source)) {
++			const struct Qdisc *q = rcu_dereference(br->qdisc);
++
++			if (q && q->handle == 0x74020000 && !strcmp(q->ops->id, "cake"))
++				outdev = br;
++		}
++	}
++
+ 	skb->dev = outdev;
+ 	dev_hard_header(skb, skb->dev, type, tuplehash->tuple.out.h_dest,
+ 			tuplehash->tuple.out.h_source, skb->len);
+--- a/net/netfilter/nft_flow_offload.c
++++ b/net/netfilter/nft_flow_offload.c
+@@ -15,6 +15,61 @@
+ #include <net/netfilter/nf_conntrack_core.h>
+ #include <net/netfilter/nf_conntrack_extend.h>
+ #include <net/netfilter/nf_flow_table.h>
++
++extern bool q10_ppe_defer(struct nf_conn *, const struct net_device *, const struct net_device *, const struct tcphdr *, unsigned int, const struct sk_buff *, unsigned int);
++
++/* The fw4 flow-add expression already arbitrates Q10 PPE and software FT.
++ * Gate before either owner is selected. No reserved skb/ct marks or fw4
++ * rule handles. Removing either smart root restores normal admission. */
++#include <net/netfilter/nf_conntrack_acct.h>
++#include <net/sch_generic.h>
++
++static bool q83_root(const struct net_device *dev, u32 handle)
++{
++	const struct Qdisc *sch = rcu_dereference_bh(dev->qdisc);
++
++	return sch && sch->handle == handle && !strcmp(sch->ops->id, "cake");
++}
++
++static bool q83_admit(const struct nft_pktinfo *pkt, const struct nf_conn *ct)
++{
++	const struct net_device *a = nft_in(pkt), *b = nft_out(pkt);
++	const struct nf_conn_acct *acct;
++	unsigned int i;
++
++	if (!a || !b)
++		return true;
++	if (q83_root(a, 0x74010000)) {
++		const struct net_device *tmp = a;
++
++		a = b;
++		b = tmp;
++	} else if (!q83_root(b, 0x74010000)) {
++		return true;
++	}
++	if (!q83_root(a, 0x74020000) || strcmp(a->name, "br-lan") ||
++	    (strcmp(b->name, "ccmni2") && strcmp(b->name, "ccmni3")))
++		return true;
++	if (nf_ct_protonum(ct) != IPPROTO_TCP && nf_ct_protonum(ct) != IPPROTO_UDP)
++		return true;
++	if (!(READ_ONCE(ct->status) & IPS_SEEN_REPLY))
++		return false;
++	acct = nf_conn_acct_find(ct);
++	if (!acct)
++		return false;
++	for (i = 0; i < IP_CT_DIR_MAX; i++) {
++		const struct nf_conn_counter *cnt = &acct->counter[i];
++		u64 bytes = atomic64_read(&cnt->bytes);
++		u64 packets;
++
++		if (bytes < 128 * 1024)
++			continue;
++		packets = atomic64_read(&cnt->packets);
++		if (packets && packets <= div_u64(bytes, 768))
++			return true;
++	}
++	return false;
++}
+ 
+ struct nft_flow_offload {
+ 	struct nft_flowtable	*flowtable;
+@@ -361,7 +416,12 @@
+ 	if (!nf_ct_is_confirmed(ct))
+ 		goto out;
+ 
+-	if (test_and_set_bit(IPS_OFFLOAD_BIT, &ct->status))
++	/* Lab32: never let flow offload skip policy routing or proxy marks. */
++	if (READ_ONCE(pkt->skb->mark) || READ_ONCE(ct->mark))
++		goto out;
++	if (!q83_admit(pkt, ct))
++		goto out;
++	if (q10_ppe_defer(ct, nft_in(pkt), nft_out(pkt), tcph, pkt->skb->len, pkt->skb, nft_thoff(pkt)))
+ 		goto out;
+ 
+ 	dir = CTINFO2DIR(ctinfo);
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -69,6 +69,8 @@
+ #include <net/pkt_sched.h>
+ #include <net/pkt_cls.h>
+ #include <net/tcp.h>
++#include <net/ip.h>
++#include <linux/udp.h>
+ #include <net/flow_dissector.h>
+ 
+ #if IS_ENABLED(CONFIG_NF_CONNTRACK)
+@@ -225,6 +227,11 @@
+ 	u16		rate_mpu;
+ 	u64		interval;
+ 	u64		target;
++
++	u64 q79_in, q79_payload, q79_ack_bytes, q79_ack_pkts;
++	u64 q79_memory_drops, q79_wire_drops;
++	u32 q79_wire_limit;
++	u32 q83_last, q83_credit;
+ 
+ 	/* resource tracking */
+ 	u32		buffer_used;
+@@ -1650,6 +1657,76 @@
+ 	}
+ }
+ 
++/* Called with the root qdisc locked. Smart CAKE only, before GSO split.
++ * Never set network-visible DSCP, policy marks or Wi-Fi priorities.
++ * Diffserv3 tin_order is Bulk, Best Effort, Voice. Keep arbitrary DSCP
++ * from turning a bulk transfer into high priority. */
++static bool q83_voice(struct cake_sched_data *q, const struct sk_buff *skb)
++{
++	struct ipv6hdr ipbuf;
++	struct tcphdr tcpbuf;
++	struct udphdr udpbuf;
++	const struct ipv6hdr *v6;
++	const struct tcphdr *th;
++	const struct udphdr *uh;
++	unsigned int off, hlen, n, elapsed, rate;
++	u32 now;
++	u8 proto;
++
++	if (skb->len > 256 || skb_is_gso(skb) || skb->encapsulation)
++		return false;
++	off = skb_network_offset(skb);
++	if (off > skb->len)
++		return false;
++	n = skb->len - off;
++	if (skb->protocol == htons(ETH_P_IP)) {
++		const struct iphdr *ip = skb_header_pointer(skb, off, sizeof(*ip), &ipbuf);
++
++		if (!ip || ip->version != 4 || ip->ihl < 5 || ip_is_fragment(ip) ||
++		    ntohs(ip->tot_len) > n)
++			return false;
++		n = ntohs(ip->tot_len);
++		hlen = ip->ihl * 4;
++		proto = ip->protocol;
++	} else if (skb->protocol == htons(ETH_P_IPV6)) {
++		v6 = skb_header_pointer(skb, off, sizeof(ipbuf), &ipbuf);
++		if (!v6 || v6->version != 6 || sizeof(*v6) + ntohs(v6->payload_len) > n)
++			return false;
++		n = sizeof(*v6) + ntohs(v6->payload_len);
++		hlen = sizeof(*v6);
++		proto = v6->nexthdr;
++	} else {
++		return false;
++	}
++	if (n < hlen)
++		return false;
++	n -= hlen;
++	if (proto == IPPROTO_TCP && n >= sizeof(*th)) {
++		th = skb_header_pointer(skb, off + hlen, sizeof(tcpbuf), &tcpbuf);
++		return th && th->doff >= 5 && n == __tcp_hdrlen(th) &&
++		       th->ack && !th->fin && !th->syn && !th->rst && !th->psh && !th->urg;
++	}
++	if (proto != IPPROTO_UDP || n < sizeof(*uh) || n > 168)
++		return false;
++	uh = skb_header_pointer(skb, off + hlen, sizeof(udpbuf), &udpbuf);
++	if (!uh || ntohs(uh->len) != n)
++		return false;
++
++	/* Only promote a bounded share of small UDP. Excess stays in BE.
++	 * Budget in byte-ticks, 8 KiB burst, 1% of rate, 64..2000 kbit/s. */
++	now = (u32)jiffies;
++	elapsed = min_t(u32, now - q->q83_last, HZ);
++	if (elapsed) {
++		rate = clamp_t(u64, div_u64(q->rate_bps, 100), 8000, 250000);
++		q->q83_credit = min_t(u32, 8192 * HZ, q->q83_credit + elapsed * rate);
++		q->q83_last = now;
++	}
++	if (q->q83_credit < skb->len * HZ)
++		return false;
++	q->q83_credit -= skb->len * HZ;
++	return true;
++}
++
+ static struct cake_tin_data *cake_select_tin(struct Qdisc *sch,
+ 					     struct sk_buff *skb)
+ {
+@@ -1682,6 +1759,13 @@
+ 		if (!wash)
+ 			dscp = cake_handle_diffserv(skb, wash);
+ 		tin = q->tin_index[dscp];
++		if ((sch->handle == 0x74010000U || sch->handle == 0x74020000U) &&
++		    q->tin_mode == CAKE_DIFFSERV_DIFFSERV3) {
++			if (q83_voice(q, skb))
++				tin = q->tin_order[2];
++			else if (tin != q->tin_order[0])
++				tin = q->tin_order[1];
++		}
+ 
+ 		if (unlikely(tin >= q->tin_cnt))
+ 			tin = 0;
+@@ -1729,6 +1813,61 @@
+ }
+ 
+ static void cake_reconfigure(struct Qdisc *sch);
++
++/* Under the CAKE lock, after segmentation but before drops. No packet logs.
++ * Skip fragments, tunnels and IPv6 extension headers rather than guess. */
++static void q79_arrival(struct cake_sched_data *q, const struct sk_buff *skb)
++{
++	struct ipv6hdr ipbuf;
++	struct tcphdr tcpbuf;
++	const struct ipv6hdr *v6;
++	const struct tcphdr *th;
++	unsigned int off = skb_network_offset(skb), hlen, n;
++	u8 proto;
++
++	q->q79_in += skb->len;
++	if (unlikely(off > skb->len))
++		return;
++	n = skb->len - off;
++	v6 = skb_header_pointer(skb, off, sizeof(ipbuf), &ipbuf);
++	if (!v6)
++		return;
++	if (v6->version == 4) {
++		const struct iphdr *ip = (const struct iphdr *)v6;
++
++		if (ip->ihl < 5 || ip_is_fragment(ip))
++			return;
++		hlen = ip->ihl * 4;
++		proto = ip->protocol;
++		n = min_t(unsigned int, n, ntohs(ip->tot_len));
++	} else if (v6->version == 6) {
++		hlen = sizeof(*v6);
++		proto = v6->nexthdr;
++		n = min_t(unsigned int, n, hlen + ntohs(v6->payload_len));
++	} else {
++		return;
++	}
++	if (n < hlen)
++		return;
++	n -= hlen;
++	if (proto == IPPROTO_TCP) {
++		th = skb_header_pointer(skb, off + hlen, sizeof(tcpbuf), &tcpbuf);
++		if (!th || th->doff < 5 || n < __tcp_hdrlen(th))
++			return;
++		n -= __tcp_hdrlen(th);
++		if (!n && th->ack && !th->syn && !th->fin && !th->rst &&
++		    !th->psh && !th->urg) {
++			q->q79_ack_pkts++;
++			q->q79_ack_bytes += skb->len;
++		}
++	} else if (proto == IPPROTO_UDP && n >= sizeof(struct udphdr)) {
++		n -= sizeof(struct udphdr);
++	} else {
++		return;
++	}
++	if (n >= 512)
++		q->q79_payload += n;
++}
+ 
+ static s32 cake_enqueue(struct sk_buff *skb, struct Qdisc *sch,
+ 			struct sk_buff **to_free)
+@@ -1793,6 +1932,8 @@
+ 			cobalt_set_enqueue_time(segs, now);
+ 			get_cobalt_cb(segs)->adjusted_len = cake_overhead(q,
+ 									  segs);
++			if (sch->handle == 0x74010000U)
++				q79_arrival(q, segs);
+ 			flow_queue_add(flow, segs);
+ 
+ 			sch->q.qlen++;
+@@ -1817,6 +1958,8 @@
+ 
+ 		cobalt_set_enqueue_time(skb, now);
+ 		get_cobalt_cb(skb)->adjusted_len = cake_overhead(q, skb);
++		if (sch->handle == 0x74010000U)
++			q79_arrival(q, skb);
+ 		flow_queue_add(flow, skb);
+ 
+ 		if (q->ack_filter)
+@@ -1919,13 +2062,21 @@
+ 	if (q->buffer_used > q->buffer_max_used)
+ 		q->buffer_max_used = q->buffer_used;
+ 
+-	if (q->buffer_used <= q->buffer_limit)
++	if (q->buffer_used <= q->buffer_limit &&
++	    sch->qstats.backlog <= q->q79_wire_limit)
+ 		return NET_XMIT_SUCCESS;
+ 
+ 	prev_qlen = sch->q.qlen;
+ 	prev_backlog = sch->qstats.backlog;
+ 
+-	while (q->buffer_used > q->buffer_limit) {
++	while (q->buffer_used > q->buffer_limit ||
++	       (sch->q.qlen && sch->qstats.backlog > q->q79_wire_limit)) {
++		if (sch->handle == 0x74010000U || sch->handle == 0x74020000U) {
++			if (sch->qstats.backlog > q->q79_wire_limit)
++				q->q79_wire_drops++;
++			else
++				q->q79_memory_drops++;
++		}
+ 		drop_id = cake_drop(sch, to_free);
+ 		if ((drop_id >> 16) == tin &&
+ 		    (drop_id & 0xFFFF) == idx)
+@@ -2569,6 +2720,23 @@
+ 		q->buffer_limit = ~0;
+ 	}
+ 
++	/* Keep truesize headroom separate from useful data in flight.
++	 * Only the expanded smart uplink gets a byte ceiling, equivalent
++	 * to 32 ms at the shaper rate, with room for a few packets. */
++	q->q79_wire_limit = U32_MAX;
++	if (sch->handle == 0x74010000U && q->rate_bps &&
++	    q->buffer_config_limit > clamp_t(u64, div_u64(q->rate_bps, 125) * 7,
++					     96U << 10, 4U << 20))
++		q->q79_wire_limit = clamp_t(u64, div_u64(q->rate_bps, 125) * 4,
++					    8192, U32_MAX);
++
++	/* Smart LAN only. Bound packet bytes separately from skb truesize.
++	 * rate_bps is bytes/s. Allow 40 ms with a floor for slow links. */
++	if (sch->handle == 0x74020000U && q->rate_bps &&
++	    q->tin_mode == CAKE_DIFFSERV_DIFFSERV3)
++		q->q79_wire_limit = clamp_t(u64, div_u64(q->rate_bps, 25),
++					     16384, 4U << 20);
++
+ 	sch->flags &= ~TCQ_F_CAN_BYPASS;
+ 
+ 	q->buffer_limit = min(q->buffer_limit,
+@@ -2898,6 +3066,22 @@
+ 	PUT_STAT_U32(MIN_NETLEN, q->min_netlen);
+ 	PUT_STAT_U32(MIN_ADJLEN, q->min_adjlen);
+ 
++	/* Private TCA_STATS_APP attribute. 7401: aggregate across all active tins. */
++	if (sch->handle == 0x74010000U) {
++		u64 mix[] = { q->q79_in, q->q79_payload, q->q79_ack_bytes,
++			      q->q79_ack_pkts, q->q79_memory_drops,
++			      q->q79_wire_drops, q->q79_wire_limit };
++
++		if (nla_put(d->skb, 0x1079, sizeof(mix), mix))
++			goto nla_put_failure;
++	}
++	if (sch->handle == 0x74020000U) {
++		u64 burst[] = { q->q79_memory_drops, q->q79_wire_drops,
++				q->q79_wire_limit, q->buffer_used, q->buffer_max_used };
++
++		if (nla_put(d->skb, 0x1084, sizeof(burst), burst))
++			goto nla_put_failure;
++	}
+ #undef PUT_STAT_U32
+ #undef PUT_STAT_U64
+ 

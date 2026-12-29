@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  lab25:
+  lab86:
+    name: Lab86 · kernel and drivers
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -25,40 +26,42 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            build-essential gcc-aarch64-linux-gnu libc6-dev-arm64-cross kmod \
             flex bison bc libssl-dev libelf-dev patch xz-utils device-tree-compiler
-      - name: Exercise power, USB, DVFS, CoreMark and LuCI without a router
-        run: bash ci/lab25/test.sh
-      - name: Build user space helpers
-        run: bash ci/lab25/userspace.sh
-      - name: Build Linux, device tree, modules and OpenWrt overlay
+      - name: Check Linux build scripts and SIM diagnostics
         run: |
-          bash ci/lab25/build.sh
-          cp -R out/helpers-lab25.* "$(cat out/source-lab25.last)/helpers"
-          echo "release=$(cat out/source-lab25.last)" >> "$GITHUB_ENV"
+          for script in port/lab86/{kernel,modules,flow,prepare-release}.sh ci/lab86/*.sh; do
+            bash -n "$script"
+          done
+          python3 -m py_compile port/lab86/{kernel,pmic}.py ci/lab86/check_dtb.py
+          node --check port/lab86/sim86.js
+      - name: Build the same kernel and drivers as the local Lab86 tree
+        run: |
+          bash port/lab86/kernel.sh
+          out=$(cat out/source-lab86.last)
+          (cd "$out" && sha256sum -c SHA256SUMS)
+          echo "release=$out" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
-          name: q10-p20-lab25-linux-6.12.118
-          path: |
-            ${{ env.release }}/*
-            !${{ env.release }}/overlay/
+          name: q10-p20-lab86-linux-6.12.118
+          path: ${{ env.release }}/
           if-no-files-found: error
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: lab25
+    needs: lab86
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: q10-p20-lab25-linux-6.12.118
+          name: q10-p20-lab86-linux-6.12.118
           path: release
       - name: Publish a source build for an explicit version tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          tar czf q10-lab25.tar.gz -C release .
+          tar czf q10-lab86.tar.gz -C release .
           gh release create "$GITHUB_REF_NAME" --verify-tag --repo "$GITHUB_REPOSITORY" \
-            --generate-notes q10-lab25.tar.gz
+            --generate-notes q10-lab86.tar.gz

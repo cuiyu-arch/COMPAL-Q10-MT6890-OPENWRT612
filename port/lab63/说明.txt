@@ -1,0 +1,8 @@
+CAT Q10 P20 Lab63 · QDMA 单帧试验与 USB 诊断
+
+基于 Lab62，沿用同一份签名 boot，保留 PPE 下行、软件上行与 LuCI 60 秒探测。单帧模块不会自动启动，也不会接管日常流量。
+在 PPE 正常运行时，管理员可用 q10-qdma-trial status 查看预检，用 q10-qdma-trial run 手动触发一帧 IPv4 DNS 测试。每次加载模块最多提交一帧。报告分别显示 QDMA 提交、CPU 回收、MDMA 接收指针和匹配的 DNS 响应。公网送达由匹配的 DNS 响应确认。
+
+概览页的「导出 USB 诊断」增加 Type-C 附件识别寄存器、控制器实际角色、USB 拓扑、xHCI 端口、接口驱动和内核枚举事件。诊断只读取状态。RTL8156 的主机角色异常需要使用实际网卡和连接方式复测。
+
+适用于已重排为 NAND v1、44 个数据分区的本机。线刷使用 Download Only，写入 boot_a、boot_b、rootfs_a。写入 rootfs_a 会重置配置，请先备份。

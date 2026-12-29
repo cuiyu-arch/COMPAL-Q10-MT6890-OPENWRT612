@@ -1,0 +1,190 @@
+#!/bin/sh
+# Observe only the Q10 primary AP. All history is bounded and in RAM.
+set -u
+dir=/tmp/q10-wifi53
+dev=/sys/class/net/uap0
+dbg=/proc/mwlan/adapter0/uap0/debug
+save() {
+ printf '%s\n' "$line" > "$dir/now.tmp" && mv -f "$dir/now.tmp" "$dir/now"
+ printf '%s\n' "$line" >> "$dir/timeline"
+ rows=$((rows+1))
+ if [ "$rows" -ge 100 ]; then
+  tail -n 60 "$dir/timeline" > "$dir/keep" && mv -f "$dir/keep" "$dir/timeline"
+  rows=60
+ fi
+}
+# The driver debug reader uses a blocking ioctl. Keep it off the LuCI and
+# netifd paths and sample it only after recent sustained downlink.
+driver() {
+ pending=-1; timeouts=-1; ack=-1; qmax=-1; cmd=-1; queues="ap_q0=-1 ap_q1=-1 ap_q2=-1 ap_q3=-1"
+ [ -r "$dbg" ] || return 0
+ data=$(timeout -k 1 2 cat "$dbg" 2>/dev/null | awk -F'[:=]' '
+  BEGIN { p=t=a=q=c=-1; for(i=0;i<4;i++)w[i]=-1 }
+  $2~/^[0-9]+$/ {
+   if($1=="tx_pending")p=$2
+   if($1=="num_tx_timeout")t=$2
+   if($1=="num_cmd_timeout")c=$2
+   if($1=="tcp_ack_drop_cnt")a=$2
+   if($1~/^wmm_tx_pending\[[0-3]\]$/) {
+    w[substr($1,length($1)-1,1)+0]=$2+0
+    if ($2+0>q)q=$2+0
+   }
+  }
+  END { print p,t,a,q,c,w[0],w[1],w[2],w[3] }')
+ set -- $data
+ [ "$#" -eq 9 ] || return 0
+ pending=$1; timeouts=$2; ack=$3; qmax=$4; cmd=$5; queues="ap_q0=$6 ap_q1=$7 ap_q2=$8 ap_q3=$9"
+}
+# No association details leave this function.
+stale_station() {
+ info=$(timeout -k 1 2 iw dev uap0 station dump 2>/dev/null) || return 1
+ printf '%s\n' "$info" | awk '
+  /^Station / {n++}
+  /inactive time:/ && $3~/^[0-9]+$/ && $3+0>=15000 {stale++}
+  END {exit !(n==1 && stale==1)}'
+}
+configured() {
+ [ "$(uci -q get wireless.radio0.dev_ifname)" = uap0 ] &&
+ [ "$(uci -q get wireless.radio0.band)" = 5g ] &&
+ [ "$(uci -q get wireless.radio0.disabled)" = 0 ] &&
+ [ "$(uci -q get wireless.default_radio0.disabled)" != 1 ] &&
+ [ "$(uci -q get wireless.default_radio0.device)" = radio0 ] &&
+ [ "$(uci -q get wireless.default_radio0.ifname)" = uap0 ] &&
+ [ -z "$(uci changes wireless 2>/dev/null)" ] &&
+ [ ! -e /tmp/q10-wifi53-disable ]
+}
+eligible() {
+ [ "$now" -lt "$hot" ] && [ "$now" -lt "$fault" ] &&
+ [ "$quiet" -ge 15 ] && [ "$now" -ge "$next" ] && [ "$tries" -lt 2 ]
+}
+recover() {
+ configured || return
+ [ "$(ubus -t 2 call network.wireless status '{"device":"radio0"}' 2>/dev/null | jsonfilter -e '@.radio0.up')" = true ] || return
+ [ "$(cat "$dev/statistics/rx_packets" 2>/dev/null)" = "$rx" ] || return
+ tries=$((tries+1)); next=$((now+600))
+ echo "$tries $next" > "$dir/guard"
+ cp "$dir/timeline" "$dir/incident-$tries"
+ persist wifi
+ logger -t q10-wifi "radio0 stalled after load, quiet=$quiet errors=$err pending=$pending attempt=$tries"
+ # Always attempt up even if down times out. Respect concurrent user edits.
+ ubus -t 5 call network.wireless down '{"device":"radio0"}' >/dev/null 2>&1 || :
+ sleep 2
+ if configured; then
+  ubus -t 8 call network.wireless up '{"device":"radio0"}' >/dev/null 2>&1 ||
+    logger -t q10-wifi 'radio0 up request failed'
+ fi
+ reset
+}
+reset() {
+ last=0; hot=0; fault=0; quiet=0; prev_tx=0; prev_rx=0; prev_err=0
+ old_timeout=-1; old_cmd=-1; strikes=0; samples=0; errors=0
+ pending=-1; timeouts=-1; ack=-1; qmax=-1; cmd=-1; queues="ap_q0=-1 ap_q1=-1 ap_q2=-1 ap_q3=-1"
+}
+# Use deltas from /proc/stat. Only cpu_little0 measures the board CPU.
+telemetry() {
+ usage=-1; temp=-1
+ if read -r tag user nice sys idle wait irq soft steal rest </proc/stat && [ "$tag" = cpu ]; then
+  busy=$((user+nice+sys+irq+soft+steal)); total=$((busy+idle+wait))
+  if [ "${old_total:-0}" -gt 0 ] && [ "$total" -gt "$old_total" ] && [ "$busy" -ge "$old_busy" ];then
+   usage=$((100*(busy-old_busy)/(total-old_total)))
+   [ "$usage" -le 100 ] || usage=-1
+  fi
+  old_busy=$busy; old_total=$total
+ fi
+ for zone in /sys/class/thermal/thermal_zone*; do
+  [ -r "$zone/type" ] && read -r kind <"$zone/type" && [ "$kind" = cpu_little0 ] || continue
+  if read -r value <"$zone/temp" && [ "$value" -ge -40000 ] && [ "$value" -le 150000 ];then temp=$value;fi
+  break
+ done
+ metrics="cpu_pct=$usage cpu_mc=$temp"
+ if [ -r /proc/net/softnet_stat ];then
+  core=0
+  while read -r totalhex losthex other;do
+   case "$losthex" in ''|*[!a-fA-F0-9]*) break;;esac
+   metrics="$metrics rxdrop$core=$((0x$losthex))"
+   core=$((core+1))
+   if [ "$core" -ge 4 ];then break;fi
+  done </proc/net/softnet_stat
+ fi
+ if [ -r /sys/class/net/uap0/statistics/rx_dropped ] && read -r lost </sys/class/net/uap0/statistics/rx_dropped;then
+  metrics="$metrics aprxdrop=$lost"
+ fi
+ unplug=0
+ if [ -r /proc/q10_ppe_brief ] && read -r first retries paired sum slow conflict retired late closed6 drain6 unplug </proc/q10_ppe_brief;then
+  metrics="$metrics syn_first=$first syn_retry=$retries syn_paired=$paired syn_sum_ms=$sum syn_slow=$slow syn_conflict=$conflict usb_retired=$retired usb_late=$late closed6=$closed6 drain6=$drain6 usb_disconnect=$unplug"
+ fi
+}
+sample() {
+ if [ "$last" -eq 0 ] || [ "$now" -le "$last" ] || [ $((now-last)) -gt 9 ] ||
+    [ "$tx" -lt "$prev_tx" ] || [ "$rx" -lt "$prev_rx" ] || [ "$err" -lt "$prev_err" ]; then
+  reset
+ else
+  dt=$((now-last))
+  if [ $((tx-prev_tx)) -ge $((3000000*dt)) ]; then
+   samples=$((samples+1))
+   if [ "$samples" -ge 2 ]; then hot=$((now+45)); fi
+  else samples=0; fi
+  if [ "$rx" -eq "$prev_rx" ]; then quiet=$((quiet+dt)); else quiet=0; fi
+  if [ "$samples" -gt 0 ] || [ "$now" -lt "$hot" ]; then
+   errors=$((errors+err-prev_err))
+   [ "$err" -gt "$prev_err" ] && [ "$errors" -ge 3 ] && fault=$((now+40))
+  else errors=0; fi
+ fi
+ last=$now; prev_tx=$tx; prev_rx=$rx; prev_err=$err
+ if [ "$now" -lt "$hot" ]; then
+  driver
+  if { [ "$old_timeout" -ge 0 ] && [ "$timeouts" -gt "$old_timeout" ]; } ||
+     { [ "$old_cmd" -ge 0 ] && [ "$cmd" -gt "$old_cmd" ]; }; then fault=$((now+40)); fi
+  old_timeout=$timeouts; old_cmd=$cmd
+ else pending=-1; timeouts=-1; ack=-1; qmax=-1; cmd=-1; queues="ap_q0=-1 ap_q1=-1 ap_q2=-1 ap_q3=-1"; old_timeout=-1; old_cmd=-1; fi
+ if eligible && stale_station; then strikes=$((strikes+1)); else strikes=0; fi
+ telemetry
+ line="ap_sample=$now ap_tx=$tx ap_rx_packets=$rx ap_errors=$err ap_quiet=$quiet ap_pending=$pending ap_wmm_peak=$qmax ap_timeout=$timeouts ap_cmd_timeout=$cmd ap_ack_drop=$ack ap_strikes=$strikes ap_attempts=$tries $queues $metrics"
+ save
+ if [ "$strikes" -ge 2 ]; then recover; fi
+}
+persist() {
+ /usr/sbin/q10-diag "$1"
+ rc=$?
+ if [ "$rc" != 0 ] && [ "$rc" != 2 ]; then
+  logger -t q10-wifi "diagnostic snapshot skipped rc=$rc"
+ fi
+}
+checkpoint() {
+ if [ "$now" -ge "$refresh" ]; then
+  /usr/sbin/q10-diag init > "$dir/flash.tmp" && mv -f "$dir/flash.tmp" "$dir/flash"
+  refresh=$((now+30))
+ fi
+ # Poll only the small fault ring. A full status snapshot reads registers.
+ if [ -r /proc/q10_ppe_faults ]; then
+  event=$(awk 'NR>1 {e=$1} END {print e+0}' /proc/q10_ppe_faults)
+  if [ "$event" -gt "$previous" ] && [ "$now" -ge "$hard_next" ]; then
+   persist ppe
+   previous=$event; hard_next=$((now+20))
+  fi
+ fi
+ if [ "${unplug:-0}" -gt "$last_unplug" ] && [ "$now" -ge "$usb_next" ]; then
+  persist usb
+  last_unplug=$unplug; usb_next=$((now+20))
+ fi
+ if [ "$now" -lt "$hot" ] && [ "$now" -ge "$load_next" ]; then
+  persist load
+  load_next=$((now+60))
+ fi
+}
+umask 077
+mkdir -p "$dir"
+tries=0; next=0; rows=100; previous=0; refresh=0; hard_next=0; load_next=0; last_unplug=0; usb_next=0
+if [ -f "$dir/guard" ]; then read -r tries next < "$dir/guard"; fi
+reset
+while sleep 3; do
+ read -r uptime rest </proc/uptime || continue
+ now=${uptime%%.*}
+ if [ -r "$dev/statistics/tx_bytes" ] &&
+    read -r tx < "$dev/statistics/tx_bytes" &&
+    read -r rx < "$dev/statistics/rx_packets" &&
+    read -r err < "$dev/statistics/tx_errors"; then
+  sample
+ else reset; fi
+ checkpoint
+done

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Compatibility for status readers. No persistent store, lock or timer.
+case "${1:-status}" in
+ init|status|off) echo 'flash_active=0 flash_remaining=0' ;;
+ *) exit 2 ;;
+esac

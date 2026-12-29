@@ -1,0 +1,98 @@
+#!/bin/sh
+# Probe-only access through LuCI. No flows are installed in hardware.
+. /usr/share/libubox/jshn.sh
+dir=/var/run/q10-uplink
+status=/proc/q10_ppe_status
+switch=/proc/q10_ppe_up_probe
+duration=60
+umask 077
+
+answer() {
+    json_init
+    json_add_boolean ok "$1"
+    json_add_string message "$2"
+    json_dump
+}
+
+snapshot() {
+    awk '
+    BEGIN {
+      keys=" up_probe up_plan up_match4 up_match6 up_miss up_pressure up_q0 up_q1 up_q2 up_q3 wan_channel mdma_ctx mdma_done up_tcp_bytes up_udp_bytes hard_drop tx_pressure "
+    }
+    {
+      for (i=1; i<=NF; i++) {
+        split($i, a, "=")
+        if (index(keys, " " a[1] " ") && a[2] ~ /^[0-9]+$/)
+          print a[1], a[2]
+      }
+    }' "$status"
+}
+
+case "$1:$2" in
+    list:) echo '{"start":{},"result":{}}'; exit 0 ;;
+    call:result)
+        json_init
+        json_add_string report "$(cat "$dir/latest" 2>/dev/null)"
+        json_dump
+        exit 0
+        ;;
+    call:start) ;;
+    *) exit 1 ;;
+esac
+[ -r "$status" ] && [ -w "$switch" ] || { answer 0 '当前内核不支持上行探测。'; exit 0; }
+mkdir -p "$dir" || { answer 0 '无法保存探测记录。'; exit 0; }
+exec 9>"$dir/lock"
+flock -n 9 || { answer 0 '已有探测在运行。'; exit 0; }
+
+before=$(snapshot)
+case "$(printf '%s\n' "$before" | awk '$1=="up_probe" { print $2 }')" in
+    0) ;;
+    1) answer 0 '上行探测已通过其他入口开启。'; exit 0 ;;
+    *) answer 0 '未取得当前探测状态。'; exit 0 ;;
+esac
+
+# Pass a single byte to the proc write handler.
+if ! printf '%s' 1 > "$switch"; then
+    answer 0 '请先启用 PPE 并等待蜂窝通道就绪。'
+    exit 0
+fi
+if ! { printf '%s\n%s\n' 'state running' "$before" > "$dir/latest.new" &&
+       mv -f "$dir/latest.new" "$dir/latest"; }; then
+    printf '%s' 0 > "$switch"
+    answer 0 '无法写入探测记录。'
+    exit 0
+fi
+(
+    stop_probe() { printf '%s' 0 > "$switch"; }
+    trap 'stop_probe' EXIT
+    trap 'exit 1' HUP INT TERM
+    sec=0
+    completed=0
+    while [ "$sec" -lt "$duration" ]; do
+        sleep 5
+        sec=$((sec+5))
+        after=$(snapshot)
+        flag=$(printf '%s\n' "$after" | awk '$1=="up_probe" { print $2 }')
+        [ "$flag" = 1 ] || break
+    done
+    [ "$sec" = "$duration" ] && [ "$flag" = 1 ] && completed=1
+    stop_probe
+    trap - EXIT
+    {
+        echo "state finished"
+        echo "seconds $sec"
+        echo "completed $completed"
+        echo 'delta'
+        printf '%s\n%s\n%s\n' "$before" '__end_before__' "$after" |
+          awk '$1=="__end_before__" { next_part=1; next }
+               !next_part { b[$1]=$2; next }
+               $1 in b && $1!="up_probe" && $1!="wan_channel" &&
+               $1!="mdma_ctx" && $1!="mdma_done" && $2>=b[$1] {
+                   printf "%s %.0f\n", $1, $2-b[$1]
+               }'
+        echo 'final'
+        printf '%s\n' "$after"
+    } > "$dir/latest.new" && mv -f "$dir/latest.new" "$dir/latest"
+    /usr/sbin/q10-diag ppe >/dev/null 2>&1
+) </dev/null >/dev/null 2>&1 &
+answer 1 '已开始 60 秒探测。'

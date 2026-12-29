@@ -1,0 +1,83 @@
+tag,t,dt,v4,v6,ft,mode,paused,md,rpc,http,bind_transitions,edma_rx,hard_drop,cooldown,flow_stalls,luci_ms
+redial1,286.07,0.0,true ccmni2 220,true ccmni2 206,,active,0,md1:4,906,691,8,7808,0,0,0,
+redial1,286.22,0.15,true ccmni2 220,true ccmni2 206,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,69
+redial1,287.01,0.94,true ccmni2 221,true ccmni2 207,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,88
+redial1,287.84,1.77,true ccmni2 221,true ccmni2 207,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,73
+redial1,288.65,2.58,false,false,ccmni2,active,1,md1:4,906,691,8,7808,0,0,0,65
+redial1,289.46,3.39,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,60
+redial1,290.23,4.16,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,67
+redial1,291.03,4.96,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,97
+redial1,291.86,5.79,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,72
+redial1,292.67,6.6,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,60
+redial1,293.47,7.4,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,72
+redial1,294.28,8.21,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,81
+redial1,295.09,9.02,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,65
+redial1,295.91,9.84,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,83
+redial1,296.73,10.66,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,70
+redial1,297.54,11.47,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,73
+redial1,298.36,12.29,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,76
+redial1,299.18,13.11,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,75
+redial1,299.98,13.91,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,80
+redial1,300.79,14.72,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,85
+redial1,301.61,15.54,false,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,79
+redial1,302.43,16.36,true ccmni3 1,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,71
+redial1,303.24,17.17,true ccmni3 2,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,80
+redial1,304.07,18.0,true ccmni3 3,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,64
+redial1,304.85,18.78,true ccmni3 3,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,63
+redial1,305.66,19.59,true ccmni3 4,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,76
+redial1,306.47,20.4,true ccmni3 5,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,73
+redial1,307.26,21.19,true ccmni3 6,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,112
+redial1,308.12,22.05,true ccmni3 7,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,75
+redial1,308.94,22.87,true ccmni3 7,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,75
+redial1,309.75,23.68,true ccmni3 8,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,71
+redial1,310.56,24.49,true ccmni3 9,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,76
+redial1,311.37,25.3,true ccmni3 10,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,64
+redial1,312.19,26.12,true ccmni3 11,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,72
+redial1,313.0,26.93,true ccmni3 12,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,70
+redial1,313.81,27.74,true ccmni3 12,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,66
+redial1,314.61,28.54,true ccmni3 13,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,62
+redial1,315.4,29.33,true ccmni3 14,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,92
+redial1,316.23,30.16,true ccmni3 15,true ccmni3 1,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,60
+redial1,317.04,30.97,true ccmni3 16,true ccmni3 2,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,74
+redial1,317.84,31.77,true ccmni3 16,true ccmni3 2,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,72
+redial2,344.51,0.0,true ccmni3 43,true ccmni3 29,,alternate,1,md1:4,906,691,8,7808,0,0,0,
+redial2,344.64,0.13,true ccmni3 43,true ccmni3 29,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,68
+redial2,345.45,0.94,true ccmni3 44,true ccmni3 30,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,102
+redial2,346.31,1.8,true ccmni3 45,true ccmni3 31,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,74
+redial2,347.12,2.61,false,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,65
+redial2,347.92,3.41,false,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,61
+redial2,348.7,4.19,false,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,61
+redial2,349.5,4.99,false,false,ccmni3,alternate,1,md1:4,906,691,8,7808,0,0,0,61
+redial2,350.31,5.8,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,61
+redial2,351.09,6.58,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,66
+redial2,351.9,7.39,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,85
+redial2,352.74,8.23,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,85
+redial2,353.56,9.05,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,75
+redial2,354.37,9.86,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,65
+redial2,355.18,10.67,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,63
+redial2,355.99,11.48,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,80
+redial2,356.81,12.3,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,61
+redial2,357.62,13.11,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,74
+redial2,358.44,13.93,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,76
+redial2,359.25,14.74,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,71
+redial2,360.06,15.55,false,false,ccmni3,link,1,md1:4,906,691,8,7808,0,0,0,61
+redial2,360.85,16.34,true ccmni2 0,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,72
+redial2,361.66,17.15,true ccmni2 1,false,ccmni2,link,1,md1:4,906,691,8,7808,0,0,0,66
+redial2,362.46,17.95,true ccmni2 2,false,ccmni2,starting,0,md1:4,906,691,8,7808,0,0,0,62
+redial2,363.25,18.74,true ccmni2 3,false,ccmni2,starting,0,md1:4,906,691,8,7808,0,0,0,76
+redial2,364.05,19.54,true ccmni2 4,false,ccmni2,starting,0,md1:4,906,691,8,7808,0,0,0,61
+redial2,364.86,20.35,true ccmni2 4,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,81
+redial2,365.69,21.18,true ccmni2 5,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,86
+redial2,366.51,22.0,true ccmni2 6,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,76
+redial2,367.32,22.81,true ccmni2 7,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,77
+redial2,368.14,23.63,true ccmni2 8,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,72
+redial2,368.95,24.44,true ccmni2 8,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,73
+redial2,369.76,25.25,true ccmni2 9,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,75
+redial2,370.57,26.06,true ccmni2 10,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,65
+redial2,371.38,26.87,true ccmni2 11,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,75
+redial2,372.2,27.69,true ccmni2 12,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,66
+redial2,373.01,28.5,true ccmni2 13,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,61
+redial2,373.82,29.31,true ccmni2 13,false,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,83
+redial2,374.64,30.13,true ccmni2 14,true ccmni2 0,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,62
+redial2,375.45,30.94,true ccmni2 15,true ccmni2 1,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,86
+redial2,376.28,31.77,true ccmni2 16,true ccmni2 2,ccmni2,active,0,md1:4,906,691,8,7808,0,0,0,72

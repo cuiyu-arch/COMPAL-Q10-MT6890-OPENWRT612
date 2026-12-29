@@ -1,0 +1,23 @@
+CAT Q10 P20 Lab67 · 多条 IPv4 TCP 连接硬件上行测试版
+
+基于 Lab66，保留签名内核 Lab56、PPE 下行、软件上行、LuCI 60 秒探测和 USB 诊断。上行试验默认关闭。每次手动指定 2 至 4 条 IPv4 TCP 连接，共用 QDMA 发送环，独立核对连接跟踪、源地址转换和 PPE0 表项。取消 1024 帧上限，保留 60 秒试验窗口。需要 PPE 已激活且 SQM 已关闭。
+
+手动开启
+q10-qdma-flow multi 客户端IP1 源端口1 服务器IP1 目标端口1 客户端IP2 源端口2 服务器IP2 目标端口2
+每条连接依次写四个参数。可追加第 3、4 条。可以先选定客户端源端口再建连，也可以对已知端口的现有连接开启。仅加速正常转发、满足安全检查的数据段。请使用 TCP，避免代理和 QUIC 改变实际连接。
+q10-qdma-flow status
+q10-qdma-flow stop
+
+命令示例（请替换为自己的两条测试连接）
+q10-qdma-flow multi 192.168.77.118 51001 162.159.140.220 443 192.168.77.118 51002 162.159.140.220 443
+
+保留单流命令
+q10-qdma-flow https 客户端IPv4 源端口 服务器IPv4 [模拟超时序号]
+q10-qdma-flow run 客户端IPv4 源端口 [模拟超时序号]
+run 沿用 223.5.5.5 TCP 53。多流故障测试将 multi 替换为 multi-fault N，N 是列表中第 1 条连接的硬件提交序号。仅供受控试验。
+
+计数与清理
+submitted、reclaimed、mdma_seen 是整组硬件计数。每条 flow 的 tx、done、mdma、sw 和 same_seq 分别表示提交、回收、MDMA 进展、软件数据段和故障同序号软件转发。看到可确认归属的 FIN/RST 时只清理该流，其他连接继续发送。未观察到关闭时，使用 stop 或等待窗口结束统一清理。观察结束后可开始下一组。
+published 和 retired 是已绑定和确认清理的表项数量。slot_retired=1 且 retire_readback=00000000 表示本流表项头已回读为零。发生键冲突、归属异常时保留原表项并让受影响的流走软件。共享环提交后若完成状态不确定，整组退回软件，不主动复制重发，交给客户端 TCP 重传。试验期间请勿切换 WAN、PPE 或 SQM 模式。
+
+仅限已重排为 NAND v1、44 个数据分区的本机。升级前请备份配置。LuCI 使用签名 UBI。线刷选择 Download Only，仅写入 boot_a、boot_b、rootfs_a，写入 rootfs_a 会重置配置。

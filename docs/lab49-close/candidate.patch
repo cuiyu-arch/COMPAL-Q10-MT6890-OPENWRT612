@@ -1,0 +1,34 @@
+--- a/port/lab49/ppe/tail.inc
++++ b/port/lab49/ppe/tail.inc
+@@ -22,7 +22,7 @@
+ 	bool seq_valid;
+ 	/* A tombstone only classifies discarded IPv4 frames. Never forward
+ 	 * from it. q30_bind clears it even when a FOE index is reused. */
+-	bool closed;
++	bool closed, drain_valid;
+ 	u32 src, dst, ports, wan, wan_port;
+ 	unsigned long drain_until;
+ };
+@@ -152,12 +152,20 @@
+ 	if (!missing && (e->serial != s->serial || e->drop_code != Q35_CLOSED))
+ 		return;
+ 	if (s->closed) {
+-		if (!time_before(now, s->drain_until) || s->src != src || s->dst != dst ||
++		/* With a live matching conntrack, the current teardown has
++		 * already been verified. Only a lookup miss relies on the timer.
++		 * Never extend it or use the record to forward any frame. */
++		if (missing && (!s->drain_valid || !time_before(now, s->drain_until)))
++			return;
++		if (s->src != src || s->dst != dst ||
+ 		    s->ports != ports || s->wan != wan || s->wan_port != wan_port)
+ 			return;
+ 	} else {
+-		if (missing || !s->valid)
++		if (missing)
+ 			return;
++		/* A close before the first successful admission may be
++		 * discarded locally, but cannot authorize later lookup misses. */
++		s->drain_valid = s->valid;
+ 		s->closed = true;
+ 		s->valid = false;
+ 		s->budget = 0;

@@ -1,0 +1,63 @@
+# Q10 P20 Lab53
+
+基于 Lab52，默认保留 Nightfall、简体中文和 FW4 软件卸载。PPE 需手动开启。
+
+- 针对旧版 IPv6 TCP 关闭时 98 字节 PSH/ACK 误触发全局停绑的问题，补充连接跟踪消失、硬件表项失效和关闭状态并发变化的处理。校验原绑定代次、出口、通道、地址和端口。只对可确认的迟到包做单包丢弃，历史记录不能用于转发。
+- 已确认关闭且曾接收正常包的流保留 20 秒识别窗口。未观察到关闭时，仅使用最近 1 秒的正常收包记录。迟到包不延长窗口。身份异常仍保留硬错误保护。
+- 延续 Lab52，无线接收在四核机型上由 CPU1、2、3 分担，保留显式关闭和全核设置。诊断页新增各核 softnet 累计丢包。按相同时间比较增量。
+- 从 PPE 切回 FW4 时先停止新绑定，再校验并回收本机建立的 PPE1 表项。USB 拔线仅清理对应出口。已复用的键跳过，桥接层拦截发往已离线固定 USB 主机地址的未知单播。
+- 固定 USB 主机的 TCP 候选流若已观察到至少两个大下行包，将大上行包回退阈值从 12 提到 24，仍最多等待 3 秒。USB 离线后跳过对应的候选包复制。新增软件卸载、标记和 NAT 等原因计数。
+- 三灯按本机 DIY 灯板实测配色。开机仅跑一轮，上绿、中绿、下红依次亮 0.5 秒，每次熄灭 0.25 秒再继续。
+- 上灯显示电池。低于 20% 蓝双闪，20% 到 60% 蓝色长闪，高于 60% 或充满绿常亮。充电时绿慢闪，测得低充电电流时改蓝慢闪。无电池且识别为 SDP 供电时蓝色等间隔闪烁，其他直供状态熄灭。
+- 中灯显示 Wi-Fi。任一频段开启为绿，两个频段都关闭为红。下灯持续显示蜂窝状态，每 2.5 秒为一轮。无服务红单闪、4G 红双闪、5G 红三闪、3G 红常亮。
+- 无电池直供时顶栏切换为插头，按 USB 输入电压乘电流估算功率，含转换损耗和外设耗电。无有效读数时显示 — W。
+
+[测试与变更](../../docs/LAB53.md) · [刷机及备份](说明.txt)
+
+## 延续 Lab46 测速与连接诊断
+
+- q10-taier 先写入确认回复，关闭继承的标准输入和输出，再派生测速任务。fd 9 继续持有互斥锁。rpc-reply.py 在直接子进程结束时排空非阻塞管道，避免等待无关后台进程。新回归用例让后台进程继续持有标准输出和错误输出。
+- prepare.py 将原有的三个识别请求依次限制在每次 1.8 秒，校验地址格式，保持 HTTPS 优先。单个节点匹配请求最多 3.5 秒。识别、匹配和排队各有独立状态。完整测速完成或普通失败时执行一次 diagnose.go 的连接检查。强制超时退出和 probe 选点模式不做检查。
+- 结束检查并发测试主入口域名解析、IPv4 与 IPv6 公共 DNS 地址的 443 端口、此次使用的泰尔控制入口 TCP 端口。不发送 HTTP 请求或测速内容。探测使用系统路由，可能受代理和策略路由影响。仅检测到网卡 UP 不能证明蜂窝外网可用。失败不能单独证明断网。
+- Lab45 上手动重拨后测速恢复，随后仍观察到首选入口连接超时、两个备用入口可达。重拨同时改变了数据会话和接口，尚不能确定是服务端、运营商还是设备路径导致。保留 FW4 软件卸载，未引入自动重拨。
+- go test 默认跳过实机诊断。用 GOOS=linux GOARCH=arm64 go test -c 编译 ARM64 测试程序，临时放在 Q10 上，设置 Q10_CHECK_LINK=1 并传入 -test.run '^TestDeviceDiagnostics$' -test.v 可单独验证查询结果类型和等待上限。
+
+## 修改与复核
+
+- rpc-reply.py 修补 rpcd d99f703e 的 exec 和 plugin。Lab44 栈显示回复缓冲区为空，不能从单个栈还原首次清空原因。test-reply.c 检查空指针和零初始化缓冲区，test-rpc.py 在隔离 ubus 上检查并发、超时及会话保留。
+- q10-sqm 仅接管蜂窝数据接口，双向 CAKE 默认使用设定速率的 90%。test-sqm.sh 使用 Linux 主机 tc、虚拟网卡和独立网络命名空间。未在 Q10 测量吞吐、CPU 或负载延迟。既有硬件连接需关闭或老化。
+- 泰尔测速展示识别接口返回的 IP，各测试方向使用半秒采样，含预热。test-trend.cjs 复查打包页面。供电页、RPC 和驱动均移除手动电流试验。
+- [Nightfall 1.30.33](https://github.com/Nikolai752/nightfall-openwrt/tree/b870d7f14526786fab880aced462f0ef7bac456d) 由 nightfall.py 装入并验证中文目录。保留 Q10 概览，未装监控服务，个性化仅本地保存。许可证和修改声明位于固件 /usr/share/doc/luci-theme-nightfall。
+
+## 构建记录
+
+在项目根目录执行。沿用 Lab28 内核和根文件系统基线、P20 签名脚本与 Lab44 运行库。Windows 侧执行 python port/lab53/prepare.py 后进入 out/lab53/taier 执行 go test ./...，再设置 CGO_ENABLED=0、GOOS=linux、GOARCH=arm64，执行 go build -trimpath -ldflags "-s -w" -o ../q10-taier-meter . 并将结果传至 Linux 同名输出目录。
+
+构建缓存位于 out/lab53。vendor.tar 包含 OpenWrt 的 rpcd d99f703e、ubus 24864e78、libubox ff13b89e、uci 66127cd7、json-c 0.18、musl 1.2.5 和 iproute2 6.12.0 源码压缩包。分别解到 src，保留 rpcd.tar.gz。theme.tar.gz 用上面固定提交执行 git archive -o theme.tar.gz HEAD luci-theme-nightfall LICENSE NOTICE 生成。lmo.tar.gz 包含 LuCI openwrt-25.12 分支 modules/luci-base/src 下的 po2lmo.c、lib/lmo.c 与 lib/lmo.h。编译 po2lmo 只需要 lmo.c 中的 sfh_hash。
+
+~~~sh
+cd out/lab53
+tar xf lmo.tar.gz
+cd lmo
+sed -e '/^#include "plural_formula.h"/d' -e '/^uint32_t lmo_canon_hash/,$d' lib/lmo.c >lib/hash.c
+gcc -O2 po2lmo.c lib/hash.c -o po2lmo
+cd ../src/musl-1.2.5
+CC=aarch64-linux-gnu-gcc ./configure --target=aarch64-linux-musl --prefix="$PWD/../../musl" --disable-shared
+make -j8 AR=aarch64-linux-gnu-ar RANLIB=aarch64-linux-gnu-ranlib
+make install AR=aarch64-linux-gnu-ar RANLIB=aarch64-linux-gnu-ranlib
+cd ../../../..
+bash port/lab53/build-tc.sh
+bash port/lab53/build-rpc.sh
+bash port/lab53/kernel.sh >out/lab53/kbuild.log 2>&1
+bash port/lab53/build-wifi.sh >out/lab53/wifi.log 2>&1
+bash port/lab53/build.sh >out/lab53/firmware.log 2>&1
+bash port/lab53/test-firmware.sh
+sudo unshare --mount --net --propagation private sh -ec '
+ mount -t tmpfs tmpfs /run
+ mount -t tmpfs tmpfs /tmp
+ mount -t sysfs sysfs /sys
+ bash port/lab53/test-sqm.sh
+ python3 port/lab53/test-rpc.py'
+~~~
+
+Windows 取回镜像、设备树、配置、测试报告与 LuCI 文件，执行 stage.py、tools/Q10Pack/build.ps1 -P20Lab53、generate-update.ps1。使用 release.py 对生成目录做签名检查并输出打包器，verify_release.py --update-only 对照 NAND v1 逐分区复核。不要用旧镜像搭配本版散列。

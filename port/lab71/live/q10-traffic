@@ -1,0 +1,28 @@
+#!/bin/sh
+iface=$(ifstatus cellular 2>/dev/null | jsonfilter -e '@.l3_device')
+case "$iface" in ccmni[0-9]|ccmni1[0-9]|ccmni20) ;; *) echo '{}';exit 0;;esac
+p=/sys/class/net/$iface/statistics
+read -r first rest </proc/uptime
+read -r rx < "$p/rx_bytes" && read -r tx < "$p/tx_bytes" || { echo '{}';exit 0; }
+# Preserve raw interface counters. A module reload starts a new MDMA meter.
+extra=
+if [ -r /proc/q10_qdma_flow ]; then
+ extra=',"meter_invalid":true'
+ epoch= bytes=
+ while read -r field second third rest; do
+  case "$field" in
+   meter_epoch=*)
+    epoch=${field#meter_epoch=}
+    case "$iface:$second:$third" in
+     ccmni2:mdma2_bytes=*:*) bytes=${second#mdma2_bytes=};;
+     ccmni3:*:mdma3_bytes=*) bytes=${third#mdma3_bytes=};;
+    esac
+    break;;
+  esac
+ done 2>/dev/null </proc/q10_qdma_flow
+ case "$epoch:$bytes" in
+  :*|*:|*[!0-9:]*) ;;
+  *) extra=',"meter_epoch":'"$epoch"',"mdma_bytes":'"$bytes";;
+ esac
+fi
+printf '{"dev":"%s","t":%s,"rx":%s,"tx":%s%s}\n' "$iface" "$first" "$rx" "$tx" "$extra"

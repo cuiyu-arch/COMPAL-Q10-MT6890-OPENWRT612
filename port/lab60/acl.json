@@ -1,0 +1,6 @@
+{
+    "luci-app-q10-shutdown": {
+        "description": "Allow normal shutdown from LuCI",
+        "write": { "ubus": { "q10-shutdown": ["poweroff"] } }
+    }
+}

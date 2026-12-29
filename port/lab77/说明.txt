@@ -1,0 +1,21 @@
+CAT Q10 P20 Lab77
+6.12.118-q10-openwrt-nvmex-P20-Lab77
+
+升级前
+仅适用于已经重排为 Q10 NAND v1 的设备。先备份配置和个人文件，再用生成器选择供电版本。带电池的设备用普通版，P16 直供电版单独选择。不要移动生成的目录。
+从 Lab76 或更早版本升级，加载生成目录中的 flash-update.xml，选 Download Only，同时更新 boot_a、boot_b 和 rootfs_a。会清空根分区文件和配置。不要格式化或重分区。Q10-P20-Lab77-LuCI.ubi 只供已经运行 Lab77 内核的设备使用。
+本版尚未在实机验证启动、基带长时间稳定性、PPE 硬件转发和峰值网速。请保留原版刷机包并确保可以用有线方式恢复。若出现重启、基带掉线或异常丢包，回刷上一版匹配的两份 boot 与 rootfs_a，恢复对应版本备份。
+
+开机内存
+启动固件可能允许 Linux 取回 MD1 预留区里的三段空隙。Lab77 在启动时核验 Q10 板型、基带启动结果、设备树、归还标记、三段地址和全部 7728 页状态。任一条件不满足就保留整组。不会归还基带共享区、标签区或整个 MD1。
+在 SSH 中输入 dmesg | grep -F 'Q10 MD1 padding' 。日志轮转后可用 head -c 16384 /proc/ccci_dump | grep -F 'Q10 MD1 padding' 。
+返回 returned 30912 KiB 表示已归还 30.19 MiB。kept 表示已保留，括号内是原因。没有这行日志时不要推断成功，请同时检查内核版本和 /proc/meminfo 中的 MemTotal。
+可见总量增加和已用内存降低是两个指标。Lab77 保留现有主题和 LuCI 内存计算方法。ARM 虚拟机中不计归还部分，内核瘦身另增加了 960 KiB 可见内存。硬件结果以实际读数为准。
+
+蜂窝收包与加速
+收包头与分片独立分配，减少不同寿命的缓冲共用大页造成的滞留。两张 BAT 仍各有 8192 个槽位，分配失败时回退到原路径。PPE 仅压缩软件记录，保留原表容量、硬件描述符和转发路径。流量加速、智能调速、Wi-Fi 队列、主题、快充及 USB 角色策略沿用 Lab76。
+运行 cat /proc/q10_rx_mem 查看统计。split=1 表示启用。combined 的 backing_kib 为收包环引用的去重页容量，不含 slab_slots 指示的对象，也可能含其他包共用的页。不能与 Slab、LuCI 已用等数值直接相加。fallback 为分配回退次数，map_fail 为映射失败次数。
+如需临时对照，可执行 echo N > /sys/module/ccci_hif_all/parameters/rx_split 。只影响后续补充的缓冲，原有在途包继续正常释放。echo Y > /sys/module/ccci_hif_all/parameters/rx_split 或重启可恢复。这个开关不会改变开机内存归还决定。
+
+建议实测
+同一台设备保持相同配置、客户端、信号和 PPE 档位。开机联网后第 1、5、15 分钟记录 MemTotal、MemAvailable、LuCI 已用和收包统计。再做下载、上传、双向打流和空闲恢复，比较吞吐、网关与外网延迟、PPE 绑定和流量增量、丢弃和映射失败增量。ARM 虚拟机结果不能替代基带、Wi-Fi、硬件 PPE 与真实 NAND 测试。

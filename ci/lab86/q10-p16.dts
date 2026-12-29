@@ -1,0 +1,5 @@
+/include/ "q10.dts"
+
+&{/i2c@11c44000/charger@5b} {
+	compatible = "compal,q10-rt9467-p16legacy";
+};

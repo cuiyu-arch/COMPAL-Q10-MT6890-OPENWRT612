@@ -1,0 +1,44 @@
+#!/bin/sh
+# Called once for a USB report. It does not switch roles or enable VBUS.
+if [ ! -r /proc/q10_usb_cc_diag ]; then
+    insmod /lib/q10/q10_usb_diag.ko >/dev/null 2>&1 || true
+fi
+
+printf 'time=%s uptime=' "$(date -Is)"
+cat /proc/uptime
+for f in /sys/bus/i2c/devices/4-0047/status /proc/q10_usb_cc_diag \
+         /sys/class/usb_role/*/role /sys/class/udc/*/state \
+         /sys/class/udc/*/current_speed /sys/class/udc/*/maximum_speed; do
+    [ -r "$f" ] || continue
+    printf '\n[%s]\n' "$f"
+    cat "$f" 2>/dev/null
+done
+
+if [ ! -r /proc/q10_usb_cc_diag ]; then
+    printf '\n[typec_registers]\nstatus=unavailable\n'
+fi
+printf '\n[usb_tree]\n'
+timeout 1 lsusb -t 2>&1
+printf '\n[root_ports]\n'
+for port in /sys/bus/usb/devices/usb*/*/*-port*; do
+    [ -d "$port" ] || continue
+    printf '%s' "${port##*/}"
+    for k in state connect_type over_current_count location; do
+        [ -r "$port/$k" ] || continue
+        printf ' %s=%s' "$k" "$(cat "$port/$k" 2>/dev/null)"
+    done
+    printf '\n'
+done
+printf '\n[interfaces]\n'
+for intf in /sys/bus/usb/devices/*:*; do
+    [ -r "$intf/bInterfaceClass" ] || continue
+    link=$(readlink "$intf/driver" 2>/dev/null) || link=unbound
+    printf '%s driver=%s' "${intf##*/}" "${link##*/}"
+    for k in bInterfaceClass bInterfaceSubClass bInterfaceProtocol; do
+        printf ' %s=%s' "$k" "$(cat "$intf/$k" 2>/dev/null)"
+    done
+    for net in "$intf"/net/*; do
+        [ -d "$net" ] && printf ' net=%s' "${net##*/}"
+    done
+    printf '\n'
+done

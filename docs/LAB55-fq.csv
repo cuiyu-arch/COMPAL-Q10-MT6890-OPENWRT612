@@ -1,0 +1,5 @@
+phase,start_s,duration_s,ppe_mode,txqueuelen,ccmni2_Mbps,uap0_Mbps,wifi_ppe_Mbps,cpu_pct,wmm_peak,qdisc_drops,qdisc_drop_pct,hard_drop,soft_drop,txerr,txdrop,softnet_drop,client_errors,usb_bytes,med_consumed,soft_min,soft_max,gateway_n,gateway_lost,gateway_median_ms,gateway_p95_ms,gateway_max_ms
+ppeQ,1317.70,15.54,active,128,231.61,231.26,231.36,19.33,52,3907,1.198,0,0,0,0,0,0,0,692,57,67,76,7,5,43,74
+fw4Q,1345.15,14.94,disabled,128,204.53,205.49,0.0,28.86,88,1664,0.599,0,0,0,0,0,2,0,276955,57,93,76,0,5.5,38,44
+fw4R,1370.08,14.94,disabled,128,205.89,206.02,0.0,28.48,2,2752,0.986,0,0,0,0,0,0,0,278435,71,99,76,0,4.5,48,76
+ppeR,1399.05,15.52,active,128,241.81,240.13,240.81,20.02,81,5921,1.741,0,0,0,0,0,0,0,1597,43,71,76,0,6.0,73,114

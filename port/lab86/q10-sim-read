@@ -1,0 +1,19 @@
+#!/bin/sh
+# No arbitrary file paths or modem requests from RPC.
+set -eu
+umask 077
+sample() {
+ /usr/bin/lua /usr/lib/q10/sim86.lua "$1" /sys/kernel/debug/pinctrl/*10005000*/pins /sys/bus/spmi/devices/*/q10_rf/sim1
+}
+case "$1" in
+ read) sample read ;;
+ pending|absent)
+  value=$(sample event)
+  [ -n "$value" ] || exit 1
+  tmp=$(mktemp /tmp/q10/sim86-XXXXXX) || exit 1
+  trap 'rm -f "$tmp"' EXIT
+  printf '%s\n' "$value" >"$tmp"
+  mv -f "$tmp" "/tmp/q10/sim86-$1"
+  logger -t q10-sim "$1 $value" ;;
+ *) exit 2 ;;
+esac

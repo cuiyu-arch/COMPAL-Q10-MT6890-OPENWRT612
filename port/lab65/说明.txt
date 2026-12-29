@@ -1,0 +1,13 @@
+CAT Q10 P20 Lab65 · 单条 IPv4 TCP 硬件上行测试版
+
+基于 Lab64，系统版本 Lab65，签名内核仍标识 Lab56。保留 PPE 下行、软件上行、LuCI 60 秒探测和 USB 诊断。新增手动指定单条 HTTPS 上传连接，最长 60 秒或 1024 次提交。默认关闭，不会自动接管其他连接。
+
+1. 从 USB 或 LAN 客户端选定一个空闲 TCP 源端口，在 Q10 管理终端执行以下一条命令。
+   q10-qdma-flow https <客户端IPv4> <客户端TCP源端口> <测试服务器IPv4> [模拟超时序号]
+   q10-qdma-flow run <客户端IPv4> <客户端TCP源端口> [模拟超时序号]
+   https 指定单个服务器的 TCP 443，run 沿用 223.5.5.5 的 TCP 53。需要 PPE 已激活和 SQM 已关闭。
+2. 用选好的客户端端口连接对应目标。HTTPS 请使用 TCP，关闭本次测试的代理和 QUIC。仅符合连接跟踪、源地址转换和出口策略检查的数据段进入试验。观察命令为 q10-qdma-flow status，停止命令为 q10-qdma-flow stop。
+3. 对于有绑定状态的表项，仅时间戳变化可继续使用。timestamp_updates 记录观测到的时间戳更新次数。其他字段发生变化即回退，changed_word 为从 0 开始的 32 位字索引，changed_xor 为差异掩码。slot_retired=1 表示已收回本次的表项。
+4. 故障模拟仅供受控测试。提交序号缺省为 0，表示不模拟。指定 1 到 1023 后，在该次实际提交后跳过完成检查，可能已经发出。后续数据走软件，若丢包由 TCP 端点重传，software_same_seq 记录同序号软件转发次数。
+
+仅限已重排为 NAND v1、44 个数据分区的本机。升级前请备份配置。LuCI 使用签名 UBI。线刷选择 Download Only，仅写入 boot_a、boot_b、rootfs_a，写入 rootfs_a 会重置配置。

@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/bin:/bin:/sbin:/usr/libexec
+trap 'poweroff -f' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+# No IPv6 router solicitations or multicast reports in packet accounting.
+echo 1 >/proc/sys/net/ipv6/conf/default/disable_ipv6
+echo 1 >/proc/sys/net/ipv6/conf/all/disable_ipv6
+ip link add br-lan type bridge
+ip link set br-lan up
+ip addr add 192.0.2.1/24 dev br-lan
+ip link add ccmni2 type dummy
+ip link set ccmni2 up
+mkdir -p /var/run/netns
+ip netns add lan
+ip link add lan0 type veth peer name client
+ip link set client netns lan
+ip link set lan0 master br-lan
+ip link set lan0 up
+ip -n lan addr add 192.0.2.2/24 dev client
+ip -n lan link set client up
+case "$(cat /proc/sys/kernel/osrelease)" in
+ *-Lab83) rtt=50ms; mem=280000 ;;
+ *-Lab84) rtt=80ms; mem=2097152 ;;
+ *) exit 1 ;;
+esac
+q10-tc qdisc add dev ccmni2 root handle 7401: cake bandwidth 80Mbit diffserv3 nat dual-srchost rtt 100ms memlimit 2560000
+q10-tc qdisc add dev br-lan root handle 7402: cake bandwidth 40Mbit diffserv3 dual-dsthost rtt "$rtt" memlimit "$mem"
+/test-change compare

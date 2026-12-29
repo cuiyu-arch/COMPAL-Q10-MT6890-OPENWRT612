@@ -1,0 +1,8 @@
+CAT Q10 P20 Lab62 上行诊断版
+
+基于 Lab61，保留现有 PPE 下行加速。
+系统 → PPE 诊断的 60 秒探测修复了启动误报和开关残留。报告同时记录 SDK 使用的 GMAC 入口是否存在，以及双栈上行候选、匹配和队列压力。
+原厂 RNDIS 上行通过 GMAC 发送队列把包注入 PPE，再由 PPE 送往 MDMA。当前 Q10 未暴露该 GMAC 入口，上行仍走软件转发。
+
+本包沿用 Lab61 的签名 boot，保留网页关机、实体键及原有供电选项。
+适用于已重排为 NAND v1、44 个数据分区的本机。线刷使用 Download Only，写入 boot_a、boot_b、rootfs_a。写入 rootfs_a 会重置配置，请先备份。

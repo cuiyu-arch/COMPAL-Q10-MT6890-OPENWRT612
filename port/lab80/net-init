@@ -1,0 +1,191 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/bin:/bin:/sbin:/usr/libexec
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+echo "Running ARM net test"
+ip link add br-lan type bridge
+ip link add ccmni2 numtxqueues 2 type dummy
+ip link add ccmni3 type dummy
+ip link add uap0 numtxqueues 4 type dummy
+ip link set uap0 master br-lan
+for iface in uap0 br-lan ccmni2 ccmni3;do ip link set "$iface" up;done
+. /sqm
+profile=2; pct=invalid; data=ccmni2
+report="1000000 100000 2 1870000000"
+refresh_radio(){ :; }
+read_limits(){ echo "$report"; }
+cfg(){
+ case "$1" in
+  q10ppe.down) echo "$nominal";;
+  q10ppe.up) echo 35;;
+  q10ppe.percent) echo "$pct";;
+  q10ppe.sqm) echo "$profile";;
+  q10ppe.enabled|*flow_offloading) if [ "$profile" = 2 ];then echo 1;else echo 0;fi;;
+  *) echo 0;;
+ esac
+}
+timeout(){ if [ "$1" = 3 ];then echo "$data";else command timeout "$@";fi; }
+jsonfilter(){ cat; }
+logger(){ echo "$*"; }
+check(){ tick;grep -q "^$1 " "$d/status"; }
+wifi(){
+ (
+  . /fq
+  dev=/sys/class/net/uap0
+  now=90
+  fq_sample
+  echo "$fq"
+  echo "$fq"|grep -q "fq_lowlatency=$1"
+ )
+}
+nominal=200
+queues ccmni2
+queues br-lan
+queues uap0
+echo 'enabled=1 observing=0 pinned=0 ' >/tmp/qdma
+check draining
+printf 'enabled=0 observing=0 pinned=0 ok\nresident=0 dirty=0 ok\nrecovery_wait=0 held_slots=0 ok\n' >/tmp/qdma
+check hybrid
+grep -qx 'hybrid ccmni2 1000000 300000 0' "$d/status"
+queues ccmni2
+queues br-lan
+queues ccmni2|grep 'bandwidth 20Mbit'
+queues br-lan|grep 'bandwidth 170Mbit'
+report="299999 300000 2 1870000000"
+check hybrid
+grep -q '1000000 300000 2 2 1870000000' "$d/limits"
+report="300000 299999 2 1870000000"
+check hybrid
+grep -q '300000 300000 1 2 1870000000' "$d/limits"
+report="1000000 100000 2 1870000000"
+check hybrid
+echo PASS per-direction AMBR threshold and seed
+ip addr add 192.0.2.1/24 dev br-lan
+ip addr add 198.51.100.1/24 dev ccmni2
+for addr in 192.0.2.2 198.51.100.2;do ping -c 1 -W 1 "$addr" >/dev/null 2>&1 || :;done
+check hybrid
+cat "$d/counters"
+q10-tc -s qdisc show dev br-lan
+for dir in up down;do
+ grep -Eq "cake_""$dir""_packets=[1-9]" "$d/counters"
+ grep -Eq "cake_""$dir""_backlog=[0-9]" "$d/counters"
+done
+echo PASS packets through both CAKE roots
+q10-tc qdisc replace dev uap0 root handle 55: mq
+q10-tc qdisc replace dev uap0 parent 55:3 handle 553: fq_codel limit 512 flows 256 quantum 1514 target 5ms interval 100ms ecn
+queues uap0
+wifi 1
+wifi 1
+queues uap0
+/test-change wifi
+report="0 0 0 0"
+data=ccmni3; pct=70;check hybrid
+grep -qx 'hybrid ccmni3 1000000 300000 0' "$d/status"
+if queues ccmni2 |grep -q cake;then exit 1;fi
+profile=1; echo 'paused=1 ' >/tmp/ppe; check active
+wifi 0
+queues q10ifb
+if queues br-lan |grep -q cake;then exit 1;fi
+profile=2;check hybrid
+test ! -e /sys/class/net/q10ifb
+q10-tc qdisc replace dev br-lan root handle 123: fq_codel
+check occupied
+queues br-lan|grep 'fq_codel 123:'
+if queues ccmni3|grep -q cake;then exit 1;fi
+q10-tc qdisc del dev br-lan root
+check hybrid
+ip link del ccmni3
+check waiting
+data=ccmni2;check hybrid
+pct=49;check hybrid
+profile=1;check invalid
+profile=2
+pct=80;check hybrid
+profile=0;check off
+if queues br-lan|grep -q cake || queues ccmni2|grep -q cake;then exit 1;fi
+echo PASS CAKE, Wi-Fi, IFB, redial, ownership, cleanup
+# Route two UDP flows through a real nft software flowtable, using a
+# virtual cellular device and an ordinary bridge member in place of Wi-Fi.
+ip link del uap0
+ip link del ccmni2
+mkdir -p /var/run/netns
+ip netns add lan
+ip netns add wan
+ip link add lan0 type veth peer name client
+ip link set client netns lan
+ip link set lan0 master br-lan
+ip link set lan0 up
+ip link add ccmni2 type veth peer name server
+ip link set server netns wan
+ip link set ccmni2 up
+ip addr add 198.51.100.1/24 dev ccmni2
+ip -n lan addr add 192.0.2.2/24 dev client
+ip -n lan link set client up
+ip -n lan route add default via 192.0.2.1
+ip -n wan addr add 198.51.100.2/24 dev server
+ip -n wan link set server up
+ip -n wan route add default via 198.51.100.1
+echo 1 >/proc/sys/net/ipv4/ip_forward
+nft -f - <<'EOF'
+table inet lab80 {
+ flowtable ft {
+  hook ingress priority 0; devices = { ccmni2, lan0 };
+ }
+ chain lab_forward {
+  type filter hook forward priority 0; policy accept;
+  ip protocol udp flow add @ft
+ }
+}
+EOF
+for addr in 223.5.5.5 119.29.29.29 180.76.76.76;do
+ ip -n wan addr add "$addr/32" dev server
+ ip route add "$addr/32" via 198.51.100.2 dev ccmni2
+done
+nominal=5; profile=2;check hybrid
+grep -qx 'hybrid ccmni2 1000000 300000 0' "$d/status"
+report="1000000 100000 2 1870000000"
+check hybrid
+sleep 4
+cat "$d/auto"
+grep -q 'ar_peers=3' "$d/auto"
+grep -q 'ar_ul_cap=300000 ar_source=1' "$d/auto"
+/test-change
+sleep 4
+check hybrid
+cat "$d/auto"
+awk -F'[ =]' '/^ar_down=/{exit !($2>=4000 && $2<=170000)}' "$d/auto"
+echo PASS rate bounds after idle
+queues br-lan|grep 'dual-dsthost.*rtt 50ms'
+queues ccmni2|grep 'dual-srchost nat'
+/test-change duplex
+/burst
+grep -F '[OFFLOAD]' /proc/net/nf_conntrack | grep '29001'
+check hybrid
+cat "$d/counters"
+awk -F'[ =]' '/^cake_down_bytes=/ {exit !($2>24000)}' "$d/counters"
+# Drive the running production controller first on a clean, then a slow path.
+/test-change load &
+traffic_pid=$!
+sleep 5
+cat "$d/auto"
+before=$(awk -F'[ =]' '{print $2}' "$d/auto")
+test "$before" -gt 4000
+/test-change delay
+sleep 4
+cat "$d/auto"
+after=$(awk -F'[ =]' '{print $2}' "$d/auto")
+test "$after" -lt "$before"
+grep -q 'ar_up=20000 ' "$d/auto"
+echo "PASS automatic download growth and backoff 4000 -> $before -> $after"
+wait "$traffic_pid"
+# Isolate manual limits from autorate's periodic ownership of the qdisc.
+stop_auto
+/test-change overlimit
+profile=0;check off
+test ! -e "$d/auto"
+test -s "$d/trace"
+awk 'NF!=46 {exit 1}' "$d/trace"
+awk 'END{print "PASS device history rows",NR}' "$d/trace"
+echo PASS LAB80 ARM probes, live rate changes, routed UDP with fw4 offload

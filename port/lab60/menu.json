@@ -1,0 +1,8 @@
+{
+    "admin/system/poweroff": {
+        "title": "关机",
+        "order": 91,
+        "action": { "type": "view", "path": "q10/poweroff" },
+        "depends": { "acl": ["luci-app-q10-shutdown"] }
+    }
+}

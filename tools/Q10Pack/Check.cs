@@ -2,7 +2,22 @@ using System;
 using System.IO;
 using System.Linq;
 class Check {
+ static void ReserveTests(string rom){
+  var fw=Firmware.Latest;
+  var direct=Firmware.Choices().First(x=>x.P16Power);
+  var project=Package.Open(rom);
+  Package.Verify(project);
+  Console.WriteLine("full "+Package.BuildExperimental(project,fw,false));
+  Console.WriteLine("direct "+Package.BuildExperimental(null,direct,true));
+  Console.WriteLine("standard "+Package.Build(null,fw,true));
+  Console.WriteLine("update "+Package.BuildExperimental(null,fw,true));
+ }
  static void Main(string[] args){
+  if(args.Length==2&&args[0]=="bb128"){
+   try{ReserveTests(args[1]);}
+   catch(Exception ex){Console.WriteLine(ex.GetType().Name+" "+ex.Message);Environment.ExitCode=1;}
+   return;
+  }
   if(args.Length>0&&args[0]=="update"){Console.WriteLine(Package.Build(null,Firmware.Latest,true));return;}
   string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),"SP_Flash_Tool_v6.2124_Win");
   var p=Package.Open(Path.Combine(dir,"ROM_0"));Package.Verify(p);

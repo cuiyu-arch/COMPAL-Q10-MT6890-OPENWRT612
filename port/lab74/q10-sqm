@@ -1,0 +1,174 @@
+#!/bin/sh
+# Mode 1 uses cellular ingress + IFB. Mode 2 shapes after PPE reinjection
+# on br-lan, and before the modem on the active cellular data interface.
+set -u
+umask 077
+d=/tmp/q10/sqm
+tc=/usr/libexec/q10-tc
+ifb=q10ifb
+mkdir -p "$d/uci" || exit 1
+exec 8>"$d/lock"
+flock -n 8 || exit 1
+cfg(){ uci -q -t "$d/uci" get "firewall.$1" 2>/dev/null || :; }
+status(){
+ line="$1 ${2:-none} ${3:-0} ${4:-0} ${5:-0}"
+ [ "$(cat "$d/status" 2>/dev/null)" = "$line" ] && return 0
+ echo "$line" >"$d/new" && mv -f "$d/new" "$d/status"
+ logger -t q10-sqm "$line"
+}
+device(){
+ case "$1" in ccmni[0-9]|ccmni1[0-9]|ccmni20) return 0;; *) return 1;; esac
+}
+valid(){
+ case "$1" in ''|0*|*[!0-9]*|??????*) return 1;; esac
+ [ "$1" -le "$2" ]
+}
+owned(){
+ [ "$(cat "/sys/class/net/$1/ifindex" 2>/dev/null)" = "$2" ]
+}
+queues(){ "$tc" qdisc show dev "$1" 2>/dev/null; }
+redirect(){
+ "$tc" filter show dev "$1" parent ffff: 2>/dev/null | grep -q "device $ifb)"
+}
+cleanup(){
+ [ -s "$d/owner" ] || return 0
+ read -r old idx peer <"$d/owner" || return 1
+ device "$old" || return 1
+ # The ingress hook was added exclusively. If another service added a
+ # filter later, keep its hook, removing only our redirect.
+ if owned "$old" "$idx"; then
+  if [ -e "$d/ingress" ];then
+   if redirect "$old";then
+    "$tc" filter del dev "$old" parent ffff: protocol all pref 4545 matchall || return 1
+   fi
+   f=$("$tc" filter show dev "$old" parent ffff: 2>/dev/null) || f=unknown
+   if [ -z "$f" ] && queues "$old"|grep -q '^qdisc ingress ffff:'; then
+    "$tc" qdisc del dev "$old" ingress || return 1
+   fi
+  fi
+  if queues "$old"|grep -q '^qdisc cake 4501: root';then
+   "$tc" qdisc del dev "$old" root handle 4501: || return 1
+  fi
+ fi
+ if owned "$ifb" "$peer";then ip link del "$ifb" || return 1;fi
+ rm -f "$d/owner" "$d/ingress" "$d/applied"
+}
+start(){
+ idx=$(cat "/sys/class/net/$dev/ifindex") || return 1
+ before=$(queues "$dev") || return 1
+ if [ -e "/sys/class/net/$ifb" ] || echo "$before" |grep -Eq '^qdisc (ingress|clsact) |^qdisc [^ ]+ [^0][^ ]* root';then
+  return 2
+ fi
+ ip link add "$ifb" type ifb || return 1
+ peer=$(cat "/sys/class/net/$ifb/ifindex") || { ip link del "$ifb";return 1; }
+ echo "$dev $idx $peer" >"$d/owner" || { ip link del "$ifb";return 1; }
+ ip link set dev "$ifb" mtu "$(cat "/sys/class/net/$dev/mtu")" up || return 1
+ "$tc" qdisc add dev "$ifb" root handle 4502: cake bandwidth "${down}kbit" besteffort nat dual-dsthost ingress || return 1
+ "$tc" qdisc add dev "$dev" root handle 4501: cake bandwidth "${up}kbit" besteffort nat dual-srchost || return 1
+ "$tc" qdisc add dev "$dev" handle ffff: ingress || return 1
+ touch "$d/ingress"
+ "$tc" filter add dev "$dev" parent ffff: protocol all pref 4545 matchall action mirred egress redirect dev "$ifb" || return 1
+ healthy || return 1
+ echo "$key" >"$d/applied"
+}
+healthy(){
+ [ -s "$d/owner" ] && read -r old idx peer <"$d/owner" && [ "$old" = "$dev" ] &&
+ owned "$dev" "$idx" && owned "$ifb" "$peer" &&
+ queues "$dev"|grep -q '^qdisc cake 4501: root' &&
+ queues "$ifb"|grep -q '^qdisc cake 4502: root' && redirect "$dev"
+}
+stock(){
+ layout=$(queues "$1") || return 1
+ printf '%s\n' "$layout" | awk '
+  $1=="qdisc" && $3=="0:" && $4=="root" && $2~/^(noqueue|pfifo_fast|mq|fq_codel)$/ {root++;next}
+  $1=="qdisc" && $3=="0:" && $4=="parent" && $2~/^(pfifo_fast|fq_codel)$/ {next}
+  NF {bad=1}
+  END {exit (bad || root!=1)}'
+}
+remove_cake(){
+ owned "$1" "$2" || return 0
+ layout=$(queues "$1") || return 1
+ printf '%s\n' "$layout" | grep -q "^qdisc cake $3: root" || return 0
+ "$tc" qdisc del dev "$1" root handle "$3:"
+}
+unshape(){
+ [ -f "$d/howner" ] || return 0
+ read -r wan oldwi oldbi rates <"$d/howner" && device "$wan" || return 1
+ remove_cake br-lan "$oldbi" 7402 && remove_cake "$wan" "$oldwi" 7401 || return 1
+ rm -f "$d/howner" "$d/counters"
+}
+sample_cake(){
+ # One tc read per device checks the actual handle and retrieves counters.
+ "$tc" -s qdisc show dev "$1" | awk -v handle="$2:" -v dir="$3" '
+  $1=="qdisc" {found=($2=="cake" && $3==handle && $4=="root");next}
+  found && $1=="Sent" && $5=="pkt" && $6=="(dropped" {
+   bytes=$2;packets=$4;drops=$7;sub(/,$/,"",drops)
+  }
+  found && $1=="backlog" && $3~/^[0-9]+p$/ {backlog=$3;sub(/p$/,"",backlog)}
+  END {
+   if(bytes !~ /^[0-9]+$/ || packets !~ /^[0-9]+$/ || drops !~ /^[0-9]+$/)exit 1
+   printf "cake_%s_bytes=%s cake_%s_packets=%s cake_%s_drops=%s cake_%s_backlog=%s\n",dir,bytes,dir,packets,dir,drops,dir,(backlog~/^[0-9]+$/?backlog:-1)
+  }'
+}
+shape_ok(){
+ [ "$(cat "$d/howner" 2>/dev/null)" = "$identity" ] &&
+ owned "$dev" "$wi" && owned br-lan "$bi" &&
+ sample_cake "$dev" 7401 up >"$d/stats.tmp" &&
+ sample_cake br-lan 7402 down >>"$d/stats.tmp" &&
+ mv -f "$d/stats.tmp" "$d/counters"
+}
+qdma_idle(){
+ [ -r /proc/q10_qdma_flow ] || return 0
+ awk '/^enabled=0 observing=0 pinned=0 /{off=1}
+      / dirty=0 /{clean=1}
+      /^recovery_wait=0 held_slots=0 /{free=1}
+      END{exit !(off && clean && free)}' /proc/q10_qdma_flow
+}
+shape(){
+ # Serialize new installs with manual trials and resident lease changes.
+ (
+  exec 9>/var/run/q10-qdma-trial.lock
+  flock -n 9 && qdma_idle && [ "$(cfg q10ppe.sqm)" = 2 ] || exit 3
+  stock "$dev" && stock br-lan || exit 2
+  owned "$dev" "$wi" && owned br-lan "$bi" || exit 1
+  echo "$identity" >"$d/h.tmp" && mv -f "$d/h.tmp" "$d/howner" || exit 1
+  "$tc" qdisc add dev "$dev" root handle 7401: cake bandwidth "$up"kbit besteffort nat dual-srchost || exit 1
+  # EDMA has already restored LAN addresses. Do not require conntrack here.
+  "$tc" qdisc add dev br-lan root handle 7402: cake bandwidth "$down"kbit besteffort dual-dsthost ingress || exit 1
+  shape_ok || exit 1
+ )
+}
+stop(){ if unshape && cleanup;then status "$1";else status cleanup_failed;fi; }
+hybrid(){
+ cleanup || { status cleanup_failed;return; }
+ if [ "$(cfg q10ppe.enabled)" != 1 ] || [ "$(cfg '@defaults[0].flow_offloading')" != 1 ] ||
+    [ "$(cfg '@defaults[0].flow_offloading_hw')" = 1 ];then stop conflict;return;fi
+ case "$dev" in ccmni2|ccmni3) ;; *) stop waiting;return;; esac
+ wi=$(cat "/sys/class/net/$dev/ifindex") && bi=$(cat /sys/class/net/br-lan/ifindex 2>/dev/null) || { stop waiting;return; }
+ qdma_idle || { stop draining;return; }
+ identity="$dev $wi $bi $down $up $ratio"
+ if shape_ok;then status hybrid "$dev" "$down" "$up" "$ratio";return;fi
+ unshape || { status cleanup_failed;return; }
+ shape && { status hybrid "$dev" "$down" "$up" "$ratio";return; }
+ case $? in 2) stop occupied;; 3) stop draining;; *) stop failed;; esac
+}
+tick(){
+ mode=$(cfg q10ppe.sqm)
+ case "$mode" in 1) unshape || { status cleanup_failed;return; };; 2) ;; *) stop off;return;; esac
+ if [ "$mode" = 1 ] && { [ "$(cfg q10ppe.enabled)" = 1 ] ||
+    [ "$(cfg '@defaults[0].flow_offloading')" = 1 ] ||
+    [ "$(cfg '@defaults[0].flow_offloading_hw')" = 1 ] ||
+    ! grep -q '^paused=1 ' /proc/q10_ppe_status; };then stop conflict;return;fi
+ a=$(cfg q10ppe.down); b=$(cfg q10ppe.up); ratio=$(cfg q10ppe.percent); ratio=${ratio:-90}
+ if ! valid "$a" 2500 || ! valid "$b" 2500 || ! valid "$ratio" 100 || [ "$ratio" -lt 50 ];then stop invalid;return;fi
+ dev=$(timeout 3 ifstatus cellular 2>/dev/null|jsonfilter -e '@.l3_device' 2>/dev/null)
+ if ! device "$dev" || [ ! -e "/sys/class/net/$dev" ];then stop waiting;return;fi
+ down=$((a*ratio*10));up=$((b*ratio*10));key="$dev $down $up $ratio"
+ if [ "$mode" = 2 ];then hybrid;return;fi
+ if [ "$(cat "$d/applied" 2>/dev/null)" = "$key" ] && healthy;then status active "$dev" "$down" "$up" "$ratio";return;fi
+ cleanup || { status cleanup_failed;return; }
+ start && { status active "$dev" "$down" "$up" "$ratio";return; }
+ case $? in 2) stop occupied;; *) stop failed;; esac
+}
+trap 'stop off;exit 0' INT TERM
+while :;do tick; sleep 4;done

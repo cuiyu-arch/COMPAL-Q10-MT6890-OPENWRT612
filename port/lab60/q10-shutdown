@@ -1,0 +1,45 @@
+#!/bin/sh
+# rpcd grants this single action through the write ACL.
+. /usr/share/libubox/jshn.sh
+
+case "$1:$2" in
+    list:) echo '{"poweroff":{"confirm":"String"}}'; exit 0 ;;
+    call:poweroff) ;;
+    *) exit 1 ;;
+esac
+
+error() {
+    json_init
+    json_add_boolean ok 0
+    json_add_string error "$1"
+    json_dump
+    exit 0
+}
+
+read -r input
+json_load "$input" || error '关机请求无效。'
+json_get_var confirmation confirm
+[ "$confirmation" = poweroff ] || error '请先确认关机。'
+
+dir=/tmp/q10-update
+lock=$dir/lock
+# The same lock is acquired by the Q10 upgrade and modem reboot paths.
+mkdir -p "$dir" || error '无法准备关机。'
+mkdir "$lock" 2>/dev/null || error '设备正在升级、重启或关机，请稍候。'
+if [ -e "$dir/approved" ] || [ -e /tmp/sysupgrade.tgz ] ||
+   pidof sysupgrade >/dev/null 2>&1; then
+    rmdir "$lock"
+    error '固件升级正在准备，请稍候。'
+fi
+
+(
+    trap 'rmdir "$lock" 2>/dev/null' EXIT
+    sleep 2
+    logger -t q10-shutdown 'LuCI requested normal poweroff'
+    if /sbin/poweroff; then
+        sleep 15
+    else
+        logger -t q10-shutdown 'Normal poweroff command failed'
+    fi
+) </dev/null >/dev/null 2>&1 &
+echo '{"ok":true}'

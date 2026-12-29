@@ -1,0 +1,8 @@
+CAT Q10 P20 Lab57
+
+基于 Lab56，沿用已签名的 Lab56 内核。LuCI 的系统版本显示 Lab57。
+诊断快照默认关闭。logread、dmesg 和实时诊断仍可读取。
+可用 q10-diag status 查看状态，q10-diag on 手动开启 24 小时，q10-diag off 提前关闭。关闭后保留现有快照。
+
+该升级包仅供已重排为 NAND v1、44 个数据分区的本机。仅选 Download Only，写入 boot_a、boot_b、rootfs_a。
+刷机前请备份配置、短信及个人文件。写入 rootfs_a 会清空这些本地数据。

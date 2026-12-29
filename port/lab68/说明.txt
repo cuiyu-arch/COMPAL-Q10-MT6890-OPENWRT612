@@ -1,0 +1,11 @@
+CAT Q10 P20 Lab68
+6.12.118-q10-openwrt-nvmex-P20-Lab68
+
+从 Lab67 升级必须线刷，先备份配置。仅适用于已重排 NAND v1 的本机，沿用 44 个数据分区。请选择 Download Only，仅写 boot_a、boot_b、rootfs_a。写 rootfs_a 会重置配置。不要格式化，不要单刷根分区。普通版与直供电版继续区分。签名 LuCI 文件仅供内核发布号已为 Lab68 的匹配设备使用。
+
+下行 PPE 默认保留。IPv4 TCP 跟踪查找失败时，核对当前与快照表项、连接归属、转换前后地址端口、路径和 MAC。仅撤销匹配的过期项，不转发未验证报文。短时间内的残余包按原映射丢弃。连续丢包仍可触发冷却，归属或硬件状态异常仍保留硬保护。PPE 诊断新增 ct4_retired、ct4_drained。
+
+上行保持默认关闭。在终端执行 q10-qdma-flow auto 开启 60 秒自动选流，无需指定客户端和端口。仅选择 br-lan 转发至蜂窝口、已确认源 NAT 的 IPv4 TCP 443 数据流，单段有效载荷至少 512 字节才可入选，最多 4 条并发。FIN、RST 或空闲 8 秒后释放，回读清零的槽位可复用。未入选流继续走软件。PPE 需 active，SQM 和 OpenClash 需关闭。
+q10-qdma-flow status 查看当前计数。selected 为选流次数，published_total、retired_total 包含当前轮已复用的槽位。q10-qdma-flow stop 立即结束并取消重试。保留 Lab67 的 run、https、multi 和 multi-fault 用法。
+
+共享发送环异常后切回软件，已提交报文由客户端 TCP 自行重传。自动模式在冷却并确认环空闲、无 DMA 占用、表项清理完成且策略未变后，在原窗口内最多尝试恢复两次。恢复会开始新一轮计数，上一轮故障记录在 /tmp/q10-qdma-last。自动模式专用故障测试 q10-qdma-flow auto-fault 3 只对首个槽位第 3 次提交模拟超时，恢复后不重复注入。仅供受控调试。

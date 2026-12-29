@@ -1,0 +1,7 @@
+{
+    "luci-app-q10-uplink": {
+        "description": "View and start the bounded Q10 uplink probe",
+        "read": { "ubus": { "q10-uplink-probe": ["result"] } },
+        "write": { "ubus": { "q10-uplink-probe": ["start"] } }
+    }
+}

@@ -1,6 +1,8 @@
 # Q10Pack 历史打包器
 
-[下载私有归档](https://github.com/mazemingw/COMPAL-Q10-MT6890-OPENWRT612/releases/tag/q10pack-through-lab36) · [打包器源码](../tools/Q10Pack) · [Lab36 说明](LAB36.md)
+[维护者归档草稿](https://github.com/mazemingw/COMPAL-Q10-MT6890-OPENWRT612/releases/tag/q10pack-through-lab36) · [打包器源码](../tools/Q10Pack) · [Lab36 说明](LAB36.md)
+
+此记录仅涵盖至 Lab36 的历史包，草稿附件不公开。Lab86 的内核和驱动请见[构建指南](BUILD.md)。
 
 归档收录 35 个 `Q10Pack*.exe`，合计 4,097,305,600 字节，约 3.82 GiB。附件按原文件名单独保存，可只下载需要的版本。其余 `Check*.exe` 为自动测试程序，`.gz` 为构建缓存，均未收录。发布包内嵌设备相关固件，限本机使用。请保持归档私有。
 

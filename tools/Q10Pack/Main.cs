@@ -16,7 +16,15 @@ sealed class MainWindow {
  readonly TextBlock input,checks,pack,state;
  readonly ProgressBar progress;
  readonly ComboBox versions,mode;
+ readonly CheckBox experimental;
+ bool Reserve=>experimental.IsChecked==true;
  bool Delta=>mode.SelectedIndex==1;
+ void ResetReserve(){
+  output=null;pack.ToolTip=null;
+  pack.Text=Reserve?"实验包 · 逐分区检查 · 输出 bad-blocks.csv":"按 44 分区布局打包，保留原始备份";
+  Status(Reserve?"自动按分区退避，实际跳坏块由 DA 执行。单块分区没有退避余量。":"标准模式 · 保持原始镜像");
+  Update();
+ }
  Project selected;
  bool busy,valid;
  string output;
@@ -47,7 +55,9 @@ sealed class MainWindow {
   build.Content=output==null?"生成完整包":"打开文件夹";
   progress.Visibility=busy?Visibility.Visible:Visibility.Collapsed;
   versions.IsEnabled=!busy;
+  experimental.IsEnabled=!busy;
   mode.IsEnabled=!busy;window.AllowDrop=!busy&&!Delta;
+  if(Reserve&&!busy&&output==null&&valid&&!Delta)pack.Text="44 分区 · 自动退避 · 输出 bad-blocks.csv";
   if(Delta){
    pick.IsEnabled=verify.IsEnabled=false;pick.Content=verify.Content="增量模式";
    input.Text="增量包不读取 ROM，也不重排分区";checks.Text="仅限已经完成 44 分区重排的 Q10";
@@ -109,14 +119,16 @@ sealed class MainWindow {
     var fw=(Firmware)versions.SelectedItem;
     bool delta=Delta;
     if(fw.P16Power && Firmware.HasDirectPower &&
-       MessageBox.Show(window,fw.ProfileNote+"\n\n确认生成直供电版"+(delta?"三分区包":"完整包")+"？","直供电版 · 特殊需求",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+       MessageBox.Show(window,fw.ProfileNote+"\n\n确认生成"+fw.Name+(delta?"三分区包":"完整包")+"？",fw.ToString(),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
     if(delta&&MessageBox.Show(window,"仅适用于已重排的 44 分区设备。刷写将清空原有 rootfs 配置和记录。"+(fw.Development?"将覆盖 boot_a、boot_b 和 rootfs_a。请先备份。是否生成 "+fw.Name+" 三分区包？":fw.DualLab?"两个启动槽均会覆盖为 "+Firmware.LabName+"，旧 B 槽内核不再保留。请先备份。是否生成 boot_a、boot_b、rootfs_a 三分区包？":fw.Lab6?"Lab6 仅供 P20 A 槽启动设备测试。是否生成仅含 boot_a 和 rootfs_a 的增量包？":"是否生成只含 boot 和 rootfs 的增量包？"),"确认布局",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-    output=await Task.Run(()=>Package.Build(selected,fw,delta));
+    bool reserve=Reserve;
+    output=await Task.Run(()=>reserve?Package.BuildExperimental(selected,fw,delta):Package.Build(selected,fw,delta));
     pack.Text=delta?"已生成 · flash-update.xml · "+(fw.Lab6?"2":"3")+" 个分区":"已生成   ·   flash-full.xml   ·   44 个分区";pack.ToolTip=output;
+    if(reserve)pack.Text="实验包已生成 · "+(delta?"flash-update.xml":"flash-full.xml")+" · 见 bad-blocks.csv";
     Status("保存至    "+output);
    }
   }catch(Exception ex){
-   if(generate){pack.Text="生成失败，请检查备份和磁盘空间";}
+   if(generate){pack.Text=Reserve?"实验包生成失败，详见下方提示":"生成失败，请检查备份和磁盘空间";}
    else checks.Text="未通过校验，请检查备份";
    Status((generate?"生成失败  ":"校验失败  ")+ex.Message,true);
   }finally{busy=false;Update();}
@@ -127,6 +139,8 @@ sealed class MainWindow {
   input=Find<TextBlock>("InputText");checks=Find<TextBlock>("CheckText");pack=Find<TextBlock>("PackText");
   state=Find<TextBlock>("Status");progress=Find<ProgressBar>("Progress");
   mode=Find<ComboBox>("PackMode");
+  experimental=Find<CheckBox>("Experimental");
+  experimental.Click+=(s,e)=>ResetReserve();
   mode.SelectionChanged+=(s,e)=>{
    output=null;pack.ToolTip=null;
    input.Text=selected==null?"拖入完整 ROM 文件，或点击右侧按钮":selected.Label;
@@ -140,6 +154,9 @@ sealed class MainWindow {
   versions.SelectedIndex=0;
   if(Firmware.Latest.Development){
    window.Title="CAT Q10 · P20-"+Firmware.Edition+" · 专属包生成器";
+#if P16_LAB37_COMPAT
+   window.Title+=" · 含 Lab37 直供实验";
+#endif
    mode.SelectedIndex=0;
   }
   if(Firmware.Latest.Lab6)window.Title="CAT Q10 · P20 PPE Lab6 · 专属包生成器";
@@ -153,7 +170,9 @@ sealed class MainWindow {
    pack.Text=valid?"将注入 "+fw.Name+" · 44 分区":"按 44 分区布局打包，保留原始备份";
    if(fw.ProfileNote.Length>0){
     versions.ToolTip=fw.ProfileNote;
-    Status(fw.P16Power?"直供电版仅限无电池等特殊需求，有电池请选普通版。此版不支持 OTG。":fw.ProfileNote,fw.P16Power);
+    Status(fw.Lab37Power?"Lab37 无干预直供实验，严禁接电池。USB 网卡需外部供电，尚未实测。":
+        fw.DirectUsb?"仅供无电池单板。保留 Lab73 电源策略，USB 网卡需外部供电，尚未实测。":
+        fw.P16Power?"直供电版仅限无电池等特殊需求，有电池请选普通版。此版不支持 OTG。":fw.ProfileNote,fw.P16Power);
    }else {versions.ToolTip=fw.Name;Status(fw.Internal?"使用内置的 "+fw.Name+"，生成到下载文件夹":"本地镜像    "+fw.Folder);}
    Update();
   };
@@ -169,7 +188,7 @@ sealed class MainWindow {
   if(Firmware.Latest.Development)Status("P20-"+Firmware.Edition+" · 请先选择本机完整备份，校验后生成 44 分区完整包");
   if(Firmware.Latest.ProfileNote.Length>0){
    versions.ToolTip=Firmware.Latest.ProfileNote;
-   Status("有电池请选普通版。直供电版仅供无电池单板等特殊需求使用。两版默认关闭 2.4 GHz。");
+   Status("有电池请选普通版。直供电版仅供无电池单板等特殊需求使用。默认关闭 2.4 GHz。");
   }
   if(Firmware.Latest.Lab6)Status("P20 PPE Lab6 实验版 · 含 R4 快充 · 仅生成文件，不写入设备");
   if(Firmware.Latest.DualLab)Status("PPE "+Firmware.LabName+" 双槽版 · 含 PPE 诊断与 R4 快充 · 仅生成文件");
@@ -177,8 +196,8 @@ sealed class MainWindow {
  }
  void Snapshot(string path){
   var root=(FrameworkElement)window.Content;
-  root.Measure(new Size(686,510));root.Arrange(new Rect(0,0,686,510));root.UpdateLayout();
-  var bitmap=new RenderTargetBitmap(686,510,96,96,PixelFormats.Pbgra32);bitmap.Render(root);
+  root.Measure(new Size(686,580));root.Arrange(new Rect(0,0,686,580));root.UpdateLayout();
+  var bitmap=new RenderTargetBitmap(686,580,96,96,PixelFormats.Pbgra32);bitmap.Render(root);
   var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bitmap));
   using(var s=File.Create(path))enc.Save(s);
  }

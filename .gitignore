@@ -3,6 +3,11 @@ evidence/
 rootfs/
 device-tree/
 tools/
+!/tools/
+/tools/*
+!/tools/Q10Pack/
+/tools/Q10Pack/*
+!/tools/Q10Pack/BadBlocks.cs
 reference/
 downloads/
 build/
@@ -32,3 +37,6 @@ ROM_*
 /port/product12/blk_patched.bin
 /port/lab*/taierspeedtest
 /port/lab*/q10-taier-meter
+
+# Local payment image for the historical Lab58 support page
+/port/lab58/q10-support-qr.png

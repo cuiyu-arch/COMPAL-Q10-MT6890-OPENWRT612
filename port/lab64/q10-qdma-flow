@@ -1,0 +1,29 @@
+#!/bin/sh
+# Manual 25-second test of one forwarded IPv4 DNS-over-TCP flow.
+set -u
+proc=/proc/q10_qdma_flow
+case "${1:-status}" in
+    status|stop) [ "$#" -le 1 ] || exit 2 ;;
+    run) [ "$#" -ge 3 ] && [ "$#" -le 4 ] || exit 2 ;;
+    *) echo 'Usage: q10-qdma-flow [status|stop|run CLIENT_IPV4 CLIENT_TCP_PORT [FAULT_AFTER]]' >&2; exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] || exit 1
+exec 9>/var/run/q10-qdma-trial.lock
+flock -n 9 || exit 1
+[ -r "$proc" ] || insmod /lib/q10/q10_qdma_flow.ko || exit 1
+case "${1:-status}" in
+    run)
+        channel=$(awk '/^wan_channel=[23] / { print substr($1,13,1) }' /proc/q10_ppe_status)
+        if [ -z "$channel" ] || ! grep -q '^stage=4 .*binding_enabled=1$' /proc/q10_ppe_status ||
+           [ "$(cat /tmp/q10-ppe-mode 2>/dev/null)" != active ] ||
+           [ "$(uci -q get firewall.q10ppe.sqm)" != 0 ]; then
+            echo 'PPE must be active with SQM disabled for this trial.' >&2
+            exit 1
+        fi
+        rc=0
+        printf '%s %s %s %s' "$2" "$3" "$channel" "${4:-0}" > "$proc" || rc=$?
+        cat "$proc"
+        exit "$rc" ;;
+    stop) printf '%s' stop > "$proc" || exit 1 ;;
+esac
+cat "$proc"

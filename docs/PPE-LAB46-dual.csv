@@ -1,0 +1,15 @@
+node,delay_s,mode,adapter,ip,proto,received_bytes,bind_transitions,edma_rx,ppe_ip_bytes,wifi_ip_bytes,usb_ip_bytes,v6_ip_bytes,udp_ip_bytes,ct_ip_bytes,edma_drops,hard_drop,cooldown_tx,cooldown_burst,flow_stalls,result
+speed.cloudflare.com,0,disabled,WiFi,4,HTTPS,1048576,0,0,0,0,0,0,0,0,0,0,0,0,0,sha256_ok
+speed.cloudflare.com,0,active,WiFi,4,HTTPS,1048576,1,740,1035760,1035760,0,0,0,1035760,0,0,0,0,0,sha256_ok
+speed.cloudflare.com,0,active,WiFi,6,HTTPS,1048576,1,777,1065788,1065788,0,1065788,0,1065788,0,0,0,0,0,sha256_ok
+speed.cloudflare.com,0,active,USB,6,HTTPS,1048576,1,780,1069904,0,1069904,1069904,0,1069904,0,0,0,0,0,sha256_ok
+speed.cloudflare.com,0,active,WiFi,4,HTTP3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,handshake_failed
+speed.cloudflare.com,0,active,USB,4,HTTP3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,handshake_failed
+speed.cloudflare.com,0,active,WiFi,6,HTTP3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,handshake_failed
+speed.cloudflare.com,0,disabled,WiFi,4,HTTPS,1048576,0,0,0,0,0,0,0,0,0,0,0,0,0,sha256_ok
+www.cloudflare.com,0,active,WiFi,4,HTTP3,1374523,1,349,409154,409154,0,0,409154,409154,0,0,0,0,0,response_complete
+www.cloudflare.com,0,active,USB,4,HTTP3,1374523,2,1286,1498192,69613,1428579,69613,1428579,1498192,0,0,0,0,0,response_complete
+www.cloudflare.com,0,active,WiFi,6,HTTP3,1374523,0,0,0,0,0,0,0,0,0,0,0,0,0,response_complete
+www.cloudflare.com,0,active,USB,6,HTTP3,1374523,0,0,0,0,0,0,0,0,0,0,0,0,0,response_complete
+www.cloudflare.com,2.5,active,WiFi,6,HTTP3,1374523,1,1195,1429887,1429887,0,1429887,1429887,1429887,0,0,0,0,0,response_complete
+www.cloudflare.com,2.5,active,USB,6,HTTP3,1374523,1,1180,1441113,0,1441113,1441113,1441113,1441113,0,0,0,0,0,response_complete

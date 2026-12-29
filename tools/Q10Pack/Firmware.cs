@@ -14,7 +14,89 @@ sealed class Firmware {
 #else
     public bool DualLab=>false;
 #endif
-#if P20_LAB45
+#if P20_LAB86
+    public const string Edition="Lab86";
+#elif P20_LAB85
+    public const string Edition="Lab85";
+#elif P20_LAB84
+    public const string Edition="Lab84";
+#elif P20_LAB83
+    public const string Edition="Lab83";
+#elif P20_LAB82
+    public const string Edition="Lab82";
+#elif P20_LAB81
+    public const string Edition="Lab81";
+#elif P20_LAB80
+    public const string Edition="Lab80";
+#elif P20_LAB79
+    public const string Edition="Lab79";
+#elif P20_LAB78
+    public const string Edition="Lab78";
+#elif P20_LAB77
+    public const string Edition="Lab77";
+#elif P20_LAB76
+    public const string Edition="Lab76";
+#elif P20_LAB75
+    public const string Edition="Lab75";
+#elif P20_LAB74
+    public const string Edition="Lab74";
+#elif P20_LAB73
+    public const string Edition="Lab73";
+#elif P20_LAB72
+    public const string Edition="Lab72";
+#elif P20_LAB71
+    public const string Edition="Lab71";
+#elif P20_LAB70
+    public const string Edition="Lab70";
+#elif P20_LAB69
+    public const string Edition="Lab69";
+#elif P20_LAB68
+    public const string Edition="Lab68";
+#elif P20_LAB67
+    public const string Edition="Lab67";
+#elif P20_LAB66
+    public const string Edition="Lab66";
+#elif P20_LAB65
+    public const string Edition="Lab65";
+#elif P20_LAB64
+    public const string Edition="Lab64";
+#elif P20_LAB63
+    public const string Edition="Lab63";
+#elif P20_LAB62
+    public const string Edition="Lab62";
+#elif P20_LAB61
+    public const string Edition="Lab61";
+#elif P20_LAB60
+    public const string Edition="Lab60";
+#elif P20_LAB59
+    public const string Edition="Lab59";
+#elif P20_LAB58
+    public const string Edition="Lab58";
+#elif P20_LAB57
+    public const string Edition="Lab57";
+#elif P20_LAB56
+    public const string Edition="Lab56";
+#elif P20_LAB55
+    public const string Edition="Lab55";
+#elif P20_LAB54
+    public const string Edition="Lab54";
+#elif P20_LAB53
+    public const string Edition="Lab53";
+#elif P20_LAB52
+    public const string Edition="Lab52";
+#elif P20_LAB51
+    public const string Edition="Lab51";
+#elif P20_LAB50
+    public const string Edition="Lab50";
+#elif P20_LAB49
+    public const string Edition="Lab49";
+#elif P20_LAB48
+    public const string Edition="Lab48";
+#elif P20_LAB47
+    public const string Edition="Lab47";
+#elif P20_LAB46
+    public const string Edition="Lab46";
+#elif P20_LAB45
     public const string Edition="Lab45";
 #elif P20_LAB44
     public const string Edition="Lab44";
@@ -95,16 +177,21 @@ sealed class Firmware {
 #else
     public const string Edition="";
 #endif
-    public static bool HasDirectPower=>Edition=="Lab32" || Edition=="Lab33" || Edition=="Lab34" || Edition=="Lab35" || Edition=="Lab36" || Edition=="Lab37" || Edition=="Lab38" || Edition=="Lab39" || Edition=="Lab40" || Edition=="Lab41" || Edition=="Lab42" || Edition=="Lab42P" || Edition=="Lab43" || Edition=="Lab44" || Edition=="Lab45";
-    public bool P16Power=>Internal && Boot=="boot-p16.img";
-    public string Variant=>Edition+(P16Power?(HasDirectPower?"_DirectPower":"_P16Power"):"");
+    public static bool HasDirectPower=>Edition=="Lab32" || Edition=="Lab33" || Edition=="Lab34" || Edition=="Lab35" || Edition=="Lab36" || Edition=="Lab37" || Edition=="Lab38" || Edition=="Lab39" || Edition=="Lab40" || Edition=="Lab41" || Edition=="Lab42" || Edition=="Lab42P" || Edition=="Lab43" || Edition=="Lab44" || Edition=="Lab45" || Edition=="Lab46" || Edition=="Lab47" || Edition=="Lab48" || Edition=="Lab49" || Edition=="Lab50" || Edition=="Lab51" || Edition=="Lab52" || Edition=="Lab53" || Edition=="Lab54" || Edition=="Lab55" || Edition=="Lab56" || Edition=="Lab57" || Edition=="Lab58" || Edition=="Lab59" || Edition=="Lab60" || Edition=="Lab61" || Edition=="Lab62" || Edition=="Lab63" || Edition=="Lab64" || Edition=="Lab65" || Edition=="Lab66" || Edition=="Lab67" || Edition=="Lab68" || Edition=="Lab69" || Edition=="Lab70" || Edition=="Lab71" || Edition=="Lab72" || Edition=="Lab73" || Edition=="Lab74" || Edition=="Lab75" || Edition=="Lab76" || Edition=="Lab77" || Edition=="Lab78" || Edition=="Lab79" || Edition=="Lab80" || Edition=="Lab81" || Edition=="Lab82" || Edition=="Lab83" || Edition=="Lab84" || Edition=="Lab85" || Edition=="Lab86";
+    public bool Lab37Power=>Internal && Boot=="boot-p16-lab37.img";
+    public bool DirectUsb=>Internal && Root=="rootfs-usb.ubi";
+    public bool P16Power=>Internal && (Boot=="boot-p16.img" || DirectUsb);
+    public string Variant=>Edition+(Lab37Power?"_DirectPower37":DirectUsb?"_DirectPowerUSB":P16Power?(HasDirectPower?"_DirectPower":"_P16Power"):"");
     public bool Development=>Internal && Edition.Length>0;
-    public string Name=>Development?"P20-"+(HasDirectPower?Edition+(P16Power?" 直供电版":" 普通版"):Variant):DualLab?"P20 "+LabName+" A+B":Lab6?"P20 PPE Lab6":"PRODUCT"+Id;
+    public string Name=>Development?"P20-"+(HasDirectPower?Edition+(Lab37Power?" 直供电版 · Lab37 兼容实验":P16Power?" 直供电版":" 普通版"):Variant):DualLab?"P20 "+LabName+" A+B":Lab6?"P20 PPE Lab6":"PRODUCT"+Id;
     public bool Internal=>Folder==null;
-    public string ProfileNote=>!Development||!HasDirectPower?"":(P16Power?
+    public string ProfileNote=>DirectUsb?
+        (Lab37Power?"Lab37 无干预直供实验。严禁接电池。不设置电芯恒压和补偿，不主动请求快充。":"Lab73 直供电版保留 P16 电芯保护，仅供无电池单板使用。")+
+        "USB 默认自动切换。网卡需外部 5 V 供电。受电扩展坞实验模式仅切换数据角色，禁止连接电脑或手机主机。不启用反向供电，不支持 PD 角色交换。未实测冷启动和网卡。请配套更新 boot_a、boot_b、rootfs_a。":
+        !Development||!HasDirectPower?"":(P16Power?
         "直供电版仅供无电池单板等特殊需求使用。有电池请选普通版。采用 P16 供电策略，仅支持 USB 从机，不支持 OTG 反向供电或无电池主动请求 9 V。":
         "普通版适用于有电池的 Q10，支持 USB 自动主从切换。")+"默认开启 5 GHz，关闭 2.4 GHz。";
-    public override string ToString()=>Development&&HasDirectPower?(P16Power?"直供电版 · 特殊需求":"普通版 · 有电池推荐"):Name+(Internal?"   ·   内置":"   ·   本地");
+    public override string ToString()=>Lab37Power?"直供 · Lab37 无干预":DirectUsb?"直供 · Lab73 电源":Development&&HasDirectPower?(P16Power?"直供电版 · 特殊需求":"普通版 · 有电池推荐"):Name+(Internal?"   ·   内置":"   ·   本地");
     Firmware(string id,string folder,string boot,string root,string bh,string rh) {
         Id=id;Folder=folder;Boot=boot;Root=root;BootHash=bh;RootHash=rh;
     }
@@ -121,8 +208,15 @@ sealed class Firmware {
     };
     public static IEnumerable<Firmware> Choices(){
         yield return Latest;
-#if P20_LAB45 || P20_LAB44 || P20_LAB43 || P20_LAB42P || P20_LAB42 || P20_LAB41 || P20_LAB40 || P20_LAB39 || P20_LAB38 || P20_LAB37 || P20_LAB36 || P20_LAB35 || P20_LAB34 || P20_LAB33 || P20_LAB32 || P20_LAB31
+#if P20_LAB86 || P20_LAB85 || P20_LAB84 || P20_LAB83 || P20_LAB82 || P20_LAB81 || P20_LAB80 || P20_LAB79 || P20_LAB78 || P20_LAB77 || P20_LAB76 || P20_LAB75 || P20_LAB74 || P20_LAB73 || P20_LAB72 || P20_LAB71 || P20_LAB70 || P20_LAB69 || P20_LAB68 || P20_LAB67 || P20_LAB66 || P20_LAB65 || P20_LAB64 || P20_LAB63 || P20_LAB62 || P20_LAB61 || P20_LAB60 || P20_LAB59 || P20_LAB58 || P20_LAB57 || P20_LAB56 || P20_LAB55 || P20_LAB54 || P20_LAB53 || P20_LAB52 || P20_LAB51 || P20_LAB50 || P20_LAB49 || P20_LAB48 || P20_LAB47 || P20_LAB46 || P20_LAB45 || P20_LAB44 || P20_LAB43 || P20_LAB42P || P20_LAB42 || P20_LAB41 || P20_LAB40 || P20_LAB39 || P20_LAB38 || P20_LAB37 || P20_LAB36 || P20_LAB35 || P20_LAB34 || P20_LAB33 || P20_LAB32 || P20_LAB31
+#if P16_LAB37_COMPAT
+        yield return new Firmware("20",null,"boot-p16-usb.img","rootfs-usb.ubi",
+            Data.Files["Assets/boot-p16-usb.img"],Data.Files["Assets/rootfs-usb.ubi"]);
+        yield return new Firmware("20",null,"boot-p16-lab37.img","rootfs-usb.ubi",
+            Data.Files["Assets/boot-p16-lab37.img"],Data.Files["Assets/rootfs-usb.ubi"]);
+#else
         yield return new Firmware("20",null,"boot-p16.img",null,Data.Files["Assets/boot-p16.img"],Latest.RootHash);
+#endif
 #endif
         foreach(var f in Local){
             foreach(var parent in new[]{@"C:\",Package.Downloads,AppDomain.CurrentDomain.BaseDirectory,Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Versions")}){
@@ -134,6 +228,11 @@ sealed class Firmware {
         }
     }
     public string Hash(string src)=>src=="Assets/boot.img"?BootHash:src=="Assets/rootfs.ubi"?RootHash:Data.Files[src];
+    public string EmbeddedAsset(string src){
+        if(Internal && src=="Assets/boot.img" && Boot!=null)return "Assets/"+Boot;
+        if(Internal && src=="Assets/rootfs.ubi" && Root!=null)return "Assets/"+Root;
+        return src;
+    }
     public string ExternalPath(string src){
         if(Internal)return null;
         if(src=="Assets/boot.img")return Path.Combine(Folder,Boot);

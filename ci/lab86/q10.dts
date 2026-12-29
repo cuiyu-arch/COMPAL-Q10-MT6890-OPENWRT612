@@ -1,0 +1,26 @@
+/include/ "../q10.dts"
+
+&{/spmi@10026000/pmic@4} {
+	phandle = <0x137>;
+};
+
+/ {
+	q10-buttons {
+		compatible = "compal,q10-buttons";
+		power-pmic = <0x137>;
+		reset-gpios = <0x02 6 1>;
+	};
+
+	/* Modem RPC parameters. No IRQ is claimed by the application processor. */
+	q10-modem-data {
+		md1_sim1_hot_plug_eint {
+			compatible = "mediatek,md1_sim1_hot_plug_eint-eint";
+			interrupts = <0 8>;
+			debounce = <0 100000>;
+			dedicated = <0 0>;
+			src_pin = <0 1>;
+			sockettype = <0 0>;
+			status = "okay";
+		};
+	};
+};

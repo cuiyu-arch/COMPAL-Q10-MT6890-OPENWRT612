@@ -1,0 +1,9 @@
+phase,connections,verified_body_bytes,cancelled,seconds,luci_ms,bind_transitions,edma_rx,lan_queued,edma_drops,tcp_closed_drop,hard_drop,recoveries_started,cooldown_tx,cooldown_burst,flow_stalls,ppe_ip_bytes,ct_ip_bytes,usb_ip_bytes,rx,tail_queued
+fw-before,1,1048576,False,7.738,81,0,0,0,0,0,0,0,0,0,0,0,0,0,1091055,0
+ppe-complete,1,1048576,False,5.297,75,1,737,737,0,0,0,0,0,0,0,1031656,1031656,1031656,1089135,4
+ppe-cancel1,1,524288,True,4.389,83,1,444,443,1,1,0,0,0,0,0,620120,620120,620120,738506,0
+ppe-after,1,1048576,False,5.141,97,1,738,738,0,0,0,0,0,0,0,1033040,1033040,1033040,1092596,0
+fw-after,1,1048576,False,5.074,75,0,0,0,0,0,0,0,0,0,0,0,0,0,1091429,0
+burst1,4,1048576,True,4.217,92,4,1475,1328,147,147,0,0,0,0,0,1853435,1853435,1853435,2047953,0
+ppe-after-burst,1,1048576,False,6.498,90,1,742,742,0,0,0,0,0,0,0,1038800,1038800,1038800,1092913,0
+fw-end,1,524288,False,5.096,82,0,0,0,0,0,0,0,0,0,0,0,0,0,596519,0

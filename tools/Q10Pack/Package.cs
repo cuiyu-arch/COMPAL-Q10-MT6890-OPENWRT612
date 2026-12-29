@@ -22,7 +22,7 @@ sealed class Project {
     public int LoaderBytes;
     public string LoaderHash;
 }
-static class Package {
+static partial class Package {
     public static string Downloads {
         get {
 #if Q10TEST
@@ -211,11 +211,14 @@ static class Package {
         Check(pos==0x3fe80000&&(string)last.Element("partition_name")=="pmt"&&(string)last.Element("is_download")=="false"&&
             (string)last.Element("operation_type")=="RESERVED"&&Number(last,"physical_start_addr")==0xffff0004&&Number(last,"partition_size")==0x80000,"PMT 保留项异常");
     }
-    public static string Build(Project p,Firmware fw=null,bool update=false){
+    public static string Build(Project p,Firmware fw=null,bool update=false)=>BuildCore(p,fw,update,false);
+    public static string BuildExperimental(Project p,Firmware fw,bool update)=>BuildCore(p,fw,update,true);
+    static string BuildCore(Project p,Firmware fw,bool update,bool reserve){
         fw=fw??Firmware.Latest;
         Check(update||p.Hash!=null,"请先校验备份。");
         string home=Downloads;Space(home,update?220000000:800000000);Directory.CreateDirectory(home);
         string output=Path.Combine(home,"Q10_P"+fw.Id+(fw.Development?"_"+fw.Variant:fw.DualLab?"_PPE_"+Firmware.LabName+"_AB":fw.Lab6?"_PPE_Lab6":"")+(update?"_Update_":"_Full_")+DateTime.Now.ToString("yyyyMMdd_HHmmss")+"_"+Guid.NewGuid().ToString("N").Substring(0,4));
+        if(reserve)output+="_BB128";
         string tmp=output+"_pending";
         Check(!Directory.Exists(tmp)&&!Directory.Exists(output),"输出目录冲突，请重试。");
         Directory.CreateDirectory(Path.Combine(tmp,"images"));
@@ -224,7 +227,7 @@ static class Package {
             Action<string,string> copy=(src,name)=>{
                 if(!files.ContainsKey(name)){
                     string path=Path.Combine(tmp,name),local=fw.ExternalPath(src);
-                    if(local==null)Export(fw.P16Power && src=="Assets/boot.img"?"Assets/boot-p16.img":src,path);
+                    if(local==null)Export(fw.EmbeddedAsset(src),path);
                     else{
                         Check(File.Exists(local)&&new FileInfo(local).Length<=(src=="Assets/boot.img"?0x2000000:0x1de00000),fw.Name+" 镜像大小异常或不存在。");
                         File.Copy(local,path);
@@ -266,6 +269,7 @@ static class Package {
             foreach(var file in new[]{"flash-update.xml","scatter-update.xml","README.txt"})files.Add(file,Sha(Path.Combine(tmp,file)));
                 foreach(var item in files)Check(Sha(Path.Combine(tmp,item.Key))==item.Value,"增量镜像校验失败 "+item.Key);
                 File.WriteAllLines(Path.Combine(tmp,"SHA256SUMS"),files.Select(x=>x.Value+"  "+x.Key.Replace('\\','/')),Encoding.ASCII);
+                if(reserve)ApplyReserve(tmp,nodes,files,true);
                 Status(100,"增量包校验通过");Directory.Move(tmp,output);return output;
             }
             using(var f=File.OpenRead(p.Rom)){
@@ -312,15 +316,22 @@ static class Package {
             if(fw.ProfileNote.Length>0)File.AppendAllText(Path.Combine(tmp,"README.txt"),"\r\n"+fw.ProfileNote+"\r\n",Encoding.UTF8);
             foreach(string name in new[]{Entry,"scatter-full.xml","partitions.csv","README.txt"})files.Add(name,Sha(Path.Combine(tmp,name)));
             File.WriteAllLines(Path.Combine(tmp,"SHA256SUMS"),files.Select(x=>x.Value+"  "+x.Key.Replace('\\','/')),Encoding.ASCII);
-            ValidateOutput(tmp,output,p,fw);
+            VerifyFull(tmp,output,p,fw,false);
+            if(reserve){
+                ApplyReserve(tmp,nodes,files,false);
+                ValidateOutput(tmp,output,p,fw);
+            }
             Directory.Move(tmp,output);
             return output;
         }catch{if(Directory.Exists(tmp))Directory.Delete(tmp,true);throw;}
     }
     public static void ValidateOutput(string dir,string final,Project p,Firmware fw){
+        VerifyFull(dir,final,p,fw,final.TrimEnd('\\').EndsWith("_BB128",StringComparison.OrdinalIgnoreCase));
+    }
+    static void VerifyFull(string dir,string final,Project p,Firmware fw,bool experimental){
         ValidateHome(final);
         var files=File.ReadAllLines(Path.Combine(dir,"SHA256SUMS")).ToDictionary(line=>line.Substring(66).Replace('/','\\'),line=>line.Substring(0,64));
-        Check(files.Count==(fw.Lab6?49:48),"文件清单不完整。");
+        Check(files.Count==(fw.Lab6?49:48)+(experimental?1:0)&&files.ContainsKey(ReserveReport)==experimental,"文件清单不完整。");
         if(fw.Lab6)Check(files[@"images\boot-p20.img"]==fw.Hash("Assets/boot-p20.img"),"B 槽版本错误");
         int i=0;
         foreach(var kv in files){
@@ -344,15 +355,36 @@ static class Package {
                 bool boot=key=="boot_a"||key=="boot_b";
                 string expected=loader?"preloader.bin":fw.Lab6&&key=="boot_b"?"boot-p20.img":boot?"boot.img":key=="rootfs_a"?"rootfs.ubi":key+".img";
                 Check(name==@"images\"+expected&&files.ContainsKey(name)&&new FileInfo(Path.Combine(dir,name)).Length<=Number(x,"partition_size"),"分区文件错误 "+name);
-                if(key=="nvdata"&&p.OwnNv!=null)Check(OwnData(p)==files[name],"原机补充回读不一致");
+                if(experimental&&!boot&&!loader&&key!="rootfs_a"){
+                    byte[] original;
+                    if(key=="nvdata"&&p.OwnNv!=null){
+                        original=File.ReadAllBytes(p.OwnNv);
+                        Check(Digest(original)==p.OwnHash,"补充回读文件已改变");
+                    }else{
+                        f.Position=part.Start;
+                        using(var reader=new BinaryReader(f,Encoding.UTF8,true))original=reader.ReadBytes((int)part.Size);
+                        Check(original.Length==part.Size,"备份截断 "+key);
+                    }
+                    Check(Digest(Plan(key,original).Image)==files[name],"退避后的有效内容与原分区不符 "+key);
+                }
+                else if(key=="nvdata"&&p.OwnNv!=null)Check(OwnData(p)==files[name],"原机补充回读不一致");
                 else if(loader)
                     Check(files[name]==p.LoaderHash && StreamPart(f,part.Start+0x40000,p.LoaderBytes)==files[name],"引导与本机回读不符");
                 else if(!boot&&key!="rootfs_a")
                     Check(StreamPart(f,part.Start,part.Size)==files[name],"镜像与备份原分区不一致 "+key);
             }
         }
-        foreach(var asset in new[]{"boot.img","rootfs.ubi","DA_Q10_FULL_RECOVERY.bin"})
-            Check(files[asset.StartsWith("DA_")?asset:@"images\"+asset]==fw.Hash("Assets/"+asset),"固件版本不匹配");
+        foreach(var asset in new[]{"boot.img","rootfs.ubi","DA_Q10_FULL_RECOVERY.bin"}){
+            var rel=asset.StartsWith("DA_")?asset:@"images\"+asset;
+            var hash=files[rel];
+            if(experimental&&asset=="boot.img"&&hash!=fw.Hash("Assets/boot.img")){
+                var bootBytes=File.ReadAllBytes(Path.Combine(dir,rel));
+                Check(bootBytes.Length==BootLength(bootBytes),"引导签名长度异常");
+                Array.Resize(ref bootBytes,0x2000000);
+                hash=Digest(bootBytes);
+            }
+            Check(hash==fw.Hash("Assets/"+asset),"固件版本不匹配 "+asset);
+        }
         Check(File.ReadAllText(Path.Combine(dir,"README.txt")).Contains(p.Hash),"项目与刷机包不匹配。");
     }
 }

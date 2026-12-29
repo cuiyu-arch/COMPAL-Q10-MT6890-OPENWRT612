@@ -1,0 +1,25 @@
+#!/bin/sh
+# Manual one-frame trial. There is no service that calls this command.
+set -u
+node=/proc/q10_qdma_trial
+case "${1:-status}" in
+    status|run) ;;
+    *) printf '%s\n' 'Usage: q10-qdma-trial [status|run]' >&2; exit 2;;
+esac
+[ "$(id -u)" = 0 ] || exit 1
+exec 9>/var/run/q10-qdma-trial.lock
+flock -n 9 || exit 1
+[ -r "$node" ] || insmod /lib/q10/q10_qdma_trial.ko || exit 1
+if [ "${1:-status}" = run ]; then
+    channel=$(awk '/^wan_channel=[23] / { print substr($1,13,1) }' /proc/q10_ppe_status)
+    if [ -z "$channel" ] || ! grep -q '^stage=4 .*binding_enabled=1$' /proc/q10_ppe_status ||
+       [ "$(cat /tmp/q10-ppe-mode 2>/dev/null)" != active ]; then
+        printf '%s\n' 'PPE and its selected cellular channel must be active.' >&2
+        exit 1
+    fi
+    rc=0
+    printf '%s' "$channel" > "$node" || rc=$?
+    cat "$node"
+    exit "$rc"
+fi
+cat "$node"

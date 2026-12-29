@@ -1,0 +1,37 @@
+# Isolated Lab82 test fixture, never load on a live firewall.
+table inet lab82_select {
+ flowtable ft {
+  hook ingress priority filter; devices = { "br-lan", "ccmni2" };
+  counter
+ }
+ chain forward {
+  type filter hook forward priority filter; policy accept;
+  # Negative control. Test the existing kernel veto, not a proposed rule.
+  udp sport 32003 ct mark set 0x1
+  ct mark != 0 counter flow add @ft
+  ct mark != 0 return
+  meta mark != 0 return
+  meta nfproto != ipv4 return
+  meta l4proto != { tcp, udp } return
+  ct state established ct original bytes >= 131072 ct original avgpkt >= 768 counter flow add @ft
+  ct state established ct reply bytes >= 131072 ct reply avgpkt >= 768 counter flow add @ft
+  counter
+ }
+ chain nat {
+  type nat hook postrouting priority srcnat; policy accept;
+  oifname "ccmni2" masquerade
+ }
+}
+# Egress sees software-offloaded packets that bypass forward.
+table netdev lab82_tins {
+ chain to_modem {
+  type filter hook egress device "ccmni2" priority 0; policy accept;
+  counter
+  meta priority != 0 return
+  ip frag-off & 0x3fff != 0 return
+  ip hdrlength 5 tcp flags == ack tcp doff 5 ip length 40 counter meta priority set 7401:3
+  ip hdrlength 5 tcp flags == ack tcp doff 8 ip length 52 counter meta priority set 7401:3
+  # A small bounded class just for the UDP test endpoint.
+  ip length <= 160 udp dport 31001 limit rate 100/second burst 10 packets counter meta priority set 7401:3
+ }
+}

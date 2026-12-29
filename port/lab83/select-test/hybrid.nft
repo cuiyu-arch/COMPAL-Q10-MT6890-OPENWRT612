@@ -1,0 +1,29 @@
+# Isolated Lab83 test fixture, never load on a live firewall.
+table inet lab83_select {
+ flowtable ft {
+  hook ingress priority filter; devices = { "br-lan", "ccmni2" };
+  counter
+ }
+ chain forward {
+  type filter hook forward priority filter; policy accept;
+  udp sport 32003 ct mark set 0x1
+  meta l4proto { tcp, udp } counter flow add @ft
+ }
+ chain nat {
+  type nat hook postrouting priority srcnat; policy accept;
+  meta nfproto ipv4 oifname "ccmni2" masquerade
+ }
+}
+# Egress sees software-offloaded packets that bypass forward.
+table netdev lab83_tins {
+ chain to_modem {
+  type filter hook egress device "ccmni2" priority 0; policy accept;
+  counter
+  meta priority != 0 return
+  ip frag-off & 0x3fff != 0 return
+  ip hdrlength 5 tcp flags == ack tcp doff 5 ip length 40 counter
+  ip hdrlength 5 tcp flags == ack tcp doff 8 ip length 52 counter
+  # Observation only. Classification is performed in CAKE.
+  ip length <= 160 udp dport 31001 limit rate 100/second burst 10 packets counter
+ }
+}
