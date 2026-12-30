@@ -1,0 +1,50 @@
+# End the production loop before its sleep. Use real UCI, tc, nft and procfs
+# to drive the installed functions in the disposable guest.
+ logger(){ :; }
+ verify(){
+  transition
+  cat /tmp/q10-forward-mode
+  grep -q "^$1 $2 " /tmp/q10-forward-mode || exit 1
+  grep -q '^lab=88 attached=0 requested=0 paused=1 smart=0$' /proc/q10_forward || exit 1
+ }
+ verify sw firewall
+ nft -f - <<'EOF' || exit 1
+table inet fw4 {
+ flowtable ft { hook ingress priority 0; devices = { ccmni2, br-lan }; }
+ chain forward {
+  type filter hook forward priority 0; policy accept;
+  ip protocol udp flow add @ft
+ }
+}
+EOF
+ verify sw applied
+ verify sw applied
+ /usr/libexec/q10-flow brief | grep -q '"target":"sw","result":"applied"' || exit 1
+ uci set 'firewall.@defaults[0].flow_offloading=0' && uci commit firewall || exit 1
+ verify off firewall
+ nft delete table inet fw4 || exit 1
+ nft -f - <<'EOF' || exit 1
+table inet fw4 {
+ chain forward { type filter hook forward priority 0; policy accept; }
+}
+EOF
+ verify off applied
+ uci set firewall.q10ppe.sqm=1
+ uci set firewall.q10ppe.down=100
+ uci set firewall.q10ppe.up=20
+ uci commit firewall
+ timeout(){ if [ "$1" = 3 ];then echo ccmni2;else command timeout "$@";fi; }
+ jsonfilter(){ cat; }
+ verify sqm applied
+ queues q10ifb | grep -q 'cake 4502:' || exit 1
+ uci set firewall.q10ppe.sqm=0 && uci commit firewall
+ verify off applied
+ [ ! -e /sys/class/net/q10ifb ] || exit 1
+ uci set firewall.q10ppe.enabled=1 && uci commit firewall
+ verify conflict conflict
+ grep -q 'target=sw uplink=0 result=applied ppe=disabled' "$d/transitions" || exit 1
+ grep -q 'target=sqm uplink=0 result=applied ppe=disabled' "$d/transitions" || exit 1
+ nft delete table inet fw4 || exit 1
+ echo PASS Lab88 ARM controller, UCI, firewall, manual CAKE and rollback
+}
+run

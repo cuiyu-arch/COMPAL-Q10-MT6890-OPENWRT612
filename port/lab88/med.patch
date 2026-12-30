@@ -1,0 +1,140 @@
+--- a/drivers/net/q10ppe/q10-init.inc
++++ b/drivers/net/q10ppe/q10-init.inc
+@@ -74,6 +74,7 @@
+ /* Only PPE1 handles the MED downlink. Preserve the upper halfwords
+  * (FIN and non-L4 ages). No raw register values come from userspace. */
+ static bool qprepared, qrequested, q87_wanted;
++static u32 q88_residual;
+ static DEFINE_MUTEX(q33_lock);
+ /* The downlink engine has one shared threshold. Never alter PPE0 or
+  * replace an unexpected SDK setting. Keep the upper prebind bits. */
+@@ -211,6 +212,8 @@
+ 	seq_printf(s, "engine_ready=%d attached=%d requested=%d\n",
+ 		   READ_ONCE(qactive), !!static_branch_unlikely(&q87_ppe_path),
+ 		   READ_ONCE(q87_wanted));
++	seq_printf(s, "base_ready=%d residual=%u\n",
++		   smp_load_acquire(&qprepared), READ_ONCE(q88_residual));
+ 	seq_printf(s, "wan_channel=%u bind_rate=%u channel_miss=%lld ccmni2_bytes=%lld ccmni3_bytes=%lld\n",
+ 		   READ_ONCE(q48_wan), READ_ONCE(q48_rate), atomic64_read(&q48_wrong_channel),
+ 		   atomic64_read(&q48_bytes[2]), atomic64_read(&q48_bytes[3]));
+@@ -303,7 +306,7 @@
+ 		   atomic64_read(&q68_retired), atomic64_read(&q68_drained));
+ 	seq_printf(s, "ct6_retired=%lld ct6_drained=%lld\n",
+ 		   atomic64_read(&q73_retired6), atomic64_read(&q73_drained6));
+-	seq_printf(s, "lab=87 not_ready=%lld layout=%lld index=%lld empty=%lld busy=%lld nonhost=%lld\n",
++	seq_printf(s, "lab=88 not_ready=%lld layout=%lld index=%lld empty=%lld busy=%lld nonhost=%lld\n",
+ 		   atomic64_read(&qnotready), atomic64_read(&qlayout), atomic64_read(&qindex),
+ 		   atomic64_read(&qempty), atomic64_read(&qbusy), atomic64_read(&qnonhost));
+ 	seq_printf(s, "bid_mismatch=%lld rate_hits=%lld eligible=%lld\n",
+@@ -358,7 +361,8 @@
+ 		drop.drop_code, drop.key, drop.len, drop.path, drop.state, drop.tcp, drop.flags, drop.remaining);
+ 	seq_printf(s, "last_foe=%u last_tcp=%u last_flags=%u last_crsn=%u last_sp=%u last_ring=%u last_idx=%u last_len=%u last_key=%u last_path=%u last_late=%d\n",
+ 		ev.state, ev.tcp, ev.flags, ev.reason, ev.sp, ev.ring, ev.idx, ev.len, ev.key, ev.path, ev.late);
+-	if (READ_ONCE(q87_wanted) && READ_ONCE(qphase) && q10_med_ready()) {
++	/* On-demand diagnostics also need the MDMA indices in software mode. */
++	if (smp_load_acquire(&qprepared) && q10_med_ready()) {
+ 		seq_printf(s, "mdma_ctx=%u mdma_done=%u fdma_done=%u pit_rd=%u cport=%x/%x tables=%d/%d\n",
+ 			   readl(MDMA_TX_CTX_IDX_0), readl(MDMA_TX_DTX_IDX_0),
+ 			   readl(fe_base+0x450c), readl(med_base+0xd4),
+@@ -394,7 +398,7 @@
+ 
+ static int q87_detach(void)
+ {
+-	unsigned int i;
++	unsigned int i, residual = 0;
+ 
+ 	WRITE_ONCE(q87_wanted, false);
+ 	WRITE_ONCE(qrequested, false);
+@@ -407,14 +411,17 @@
+ 	for (i = 0; i < FOE_4TB_SIZ; i++) {
+ 		u32 state = ppe1_foe_base[i].bfib1.state;
+ 
+-		if (state == BIND || state == FIN) return -EAGAIN;
+-	}
++		if (state == BIND || state == FIN) residual++;
++	}
++	WRITE_ONCE(q88_residual, residual);
++	if (residual) return -EAGAIN;
+ 	if (q49_syn_on) {
+ 		nf_unregister_net_hooks(&init_net, q49_syn_hooks, ARRAY_SIZE(q49_syn_hooks));
+ 		WRITE_ONCE(q49_syn_on, false);
+ 	}
+ 	static_branch_disable(&q87_ppe_path);
+ 	synchronize_net();
++	pr_info("Q10 PPE: handoff complete, binding off, residual=0\n");
+ 	return 0;
+ }
+ 
+@@ -422,7 +429,7 @@
+ static int q87_mode(struct seq_file *s, void *v)
+ {
+ 	mutex_lock(&qenablelock);
+-	seq_printf(s, "lab=87 attached=%d requested=%d paused=%d smart=%d\n",
++	seq_printf(s, "lab=88 attached=%d requested=%d paused=%d smart=%d\n",
+ 		   !!static_branch_unlikely(&q87_ppe_path), q87_wanted, qpaused(),
+ 		   !!static_branch_unlikely(&q87_smart_path));
+ 	mutex_unlock(&qenablelock);
+@@ -530,7 +537,9 @@
+ 		qerr = -EIO;
+ 		return;
+ 	}
+-	if (!READ_ONCE(qrequested))
++	/* The common receive path must never allocate EDMA or enable binding. */
++	if (!q87_wanted || !READ_ONCE(qrequested) ||
++	    !static_branch_unlikely(&q87_ppe_path))
+ 		return;
+ 	if (!READ_ONCE(qif) || atomic64_read(&qmd) < 1000) {
+ 		qerr = -ENETDOWN;
+@@ -557,7 +566,10 @@
+ static void qcheck(struct work_struct *work)
+ {
+ 	mutex_lock(&qenablelock);
+-	if (q87_wanted) q87_prepare();
++	/* The MED front end must be ready before cellular data arrives, even
++	 * when no hardware mode has ever been requested. A detach must not
++	 * cancel this work. Only an explicit request may start EDMA. */
++	q87_prepare();
+ 	mutex_unlock(&qenablelock);
+ }
+ 
+@@ -589,6 +601,7 @@
+ 	qdev = pd;
+ 	qphase = 1;
+ 	smp_store_release(&q87_med_online, true);
++	schedule_delayed_work(&qwork, HZ);
+ 	return 0;
+ }
+ static const struct of_device_id qids[] = {
+--- a/drivers/net/q10ppe/usb.inc
++++ b/drivers/net/q10ppe/usb.inc
+@@ -106,7 +106,9 @@
+ 		q55_gone[i].until = jiffies + 60 * HZ;
+ 		atomic64_inc(&q55_left);
+ 	} else if (!handoff) atomic64_inc(&q51_unplug);
+-	if (!READ_ONCE(qactive) || !q10_med_ready() || !ppe1_foe_base) {
++	/* A MED validation error can clear qactive before the controller
++	 * detaches. In that case allow only the verified handoff below. */
++	if ((!READ_ONCE(qactive) && !handoff) || !q10_med_ready() || !ppe1_foe_base) {
+ 		spin_unlock_bh(&qbind_lock);
+ 		return;
+ 	}
+@@ -118,14 +120,18 @@
+ 		if (mac) {
+ 			if (u->path != 2 || !ether_addr_equal(mac, u->mac)) continue;
+ 		} else if (!handoff && u->path != 1) continue;
+-		__clear_bit(k, q51_bound);
+ 		if (!q51_same(k, u) || q29_keys[k] != u->cookie ||
+ 		    !q51_id_read(&live, entry) || memcmp(&live, &u->id, sizeof(live))) {
++			/* Never discard the owner hint for a still-live key. The
++			 * next attempt must still pass all identity checks. */
++			if (entry->bfib1.state != BIND && entry->bfib1.state != FIN)
++				__clear_bit(k, q51_bound);
+ 			atomic64_inc(mac ? &q55_skip : handoff ? &q52_skip : &q51_changed);
+ 			continue;
+ 		}
+ 		/* Follow SDK unbind semantics. Do not zero a DMA entry or
+ 		 * touch PPE0 or a key whose owner or translation has changed. */
++		__clear_bit(k, q51_bound);
+ 		entry->ipv4_hnapt.udib1.state = INVALID;
+ 		q29_keys[k] = 0;
+ 		u->gone = true;

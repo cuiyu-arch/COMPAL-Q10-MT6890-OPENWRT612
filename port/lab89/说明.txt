@@ -1,0 +1,32 @@
+L89 内部验证候选
+
+见 ../../docs/LAB89.md。尚未上板，禁止直接按客户修复版分发。仅限对应 Q10 和 v1 的 44 分区布局。保持原始归档及设备身份和校准数据不变。
+
+本目录依赖仓库内 L86 基线、L87 转发隔离、L88 MED 补丁和既有本地构建输入。沿用已有构建环境，不单独复制到其他项目。所有命令在仓库根目录执行。
+
+Linux 构建
+  按本地 L86 流程配置 Q10_INIT_FILES 和 Linux 6.12.118 源码包。
+  bash port/lab89/kernel.sh
+  bash port/lab89/prepare-release.sh
+  在 Windows 执行 port/lab89/image.ps1 并同步 out/lab89/q10-image.arm64。
+  bash port/lab89/build.sh
+  bash port/lab89/repeat-net.sh
+
+复测
+  k=$(cat out/source-lab89.tree)
+  python3 port/lab89/test_isolation.py "$k" >out/lab89/isolation.log
+  python3 port/lab88/test_handoff.py "$k" >out/lab89/handoff.log
+  python3 port/lab89/test_modes.py "$(cat out/lab89/last)/root"
+  bash port/lab89/auto.sh >out/lab89/auto.log
+  node port/lab89/view_test.js "$(cat out/lab89/last)/root"
+
+Windows 离线校验
+  保存 Linux build.sh 输出为 out/lab89/release.log，保留测试日志、内核、两个 DTB、已签名与未签名根镜像、调速程序及 placement 测试结果。
+  保留 out/lab86 设备树用于结构对照。pack.ps1 检查预先固定的摘要，重编译产生差异必须审查。
+  .\port\lab89\pack.ps1
+  .\tools\Q10Pack\build.ps1 -P20Lab89 -Test
+  .\tools\Q10Pack\build.ps1 -P20Lab89
+  .\port\lab89\generate-update.ps1 -CheckOnly
+  python -X utf8 port/lab89/verify.py
+
+verify.py 需要 Python cryptography 和仓库内 scripts。仅核对已有离线产物和日志，不能替代重新执行测试。ARM 虚拟机只使用内部网络命名空间。检查通过不代表 Q10 上的 PPE、真实无线或蜂窝表现已验证。

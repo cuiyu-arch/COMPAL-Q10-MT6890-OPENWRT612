@@ -1,0 +1,20 @@
+# Exercise the real nft command and fw4 checks inside the disposable ARM VM.
+detached(){ grep -q '^lab=88 attached=0 requested=0 paused=1 ' /proc/q10_forward; }
+detached
+grep -q 'smart=0$' /proc/q10_forward
+nft -f - <<'EOF'
+table inet fw4 {
+ chain forward { type filter hook forward priority 0; policy accept; }
+}
+EOF
+sw=0; firewall_ok
+sw=1; if firewall_ok;then exit 1;fi
+nft -f - <<'EOF'
+add flowtable inet fw4 ft { hook ingress priority 0; devices = { ccmni2, br-lan }; }
+add rule inet fw4 forward ip protocol udp flow add @ft
+EOF
+nft list flowtable inet fw4 ft
+firewall_ok
+sw=0; if firewall_ok;then exit 1;fi
+nft delete table inet fw4
+echo PASS software-only boot and live nft checks

@@ -1,0 +1,64 @@
+#!/bin/bash
+# Build Lab89 kernel, module set and signed root filesystem as a single release.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+src=$PWD/port/lab89
+out=$PWD/out/lab89
+base=$(cat out/lab86/last)
+ubi_base=$(cat out/lab61/last)
+tools=$(cat out/lab56/last)
+echo "d53ef46647f4eb6e2bc86602738ba64e9f358ea07ea5192de992fc1f76a294ee  $base/images/rootfs-p20.ubi" | sha256sum -c -
+echo "0d3828842a94aeba6fce00358bf9053bd090dacd87193b8093b270c57010baaf  $base/root/usr/libexec/q10-image" | sha256sum -c -
+mkdir -p "$out"
+w=$(mktemp -d "${Q10_ROOT_WORKDIR:-$out}/build.XXXXXX")
+echo "$w" >"$out/current"
+r="$w/root"
+dst="$w/images"
+mkdir "$dst" "$w/check" "$w/p19"
+cp -a "$base/root" "$r"
+test "$(modinfo -F version "$out/modules/q10_qdma_flow.ko")" = 89.0
+abi=$(cat "$out/kernel.release")
+test "$abi" = 6.12.118-q10-openwrt-nvmex-P20-Lab89
+for f in "$r"/lib/q10/*.ko; do
+ n=$(basename "$f")
+ install -m 644 "$out/modules/$n" "$f"
+ test "$(modinfo -F vermagic "$f" | cut -d' ' -f1)" = "$abi"
+done
+(cd "$r/lib/q10"; sha256sum *.ko > SHA256SUMS;sha256sum -c SHA256SUMS)
+install -m 755 "$out/q10-image.arm64" "$r/usr/libexec/q10-image"
+
+
+bash "$src/auto.sh"
+install -m755 "$out/q10-autorate" "$r/usr/libexec/"
+python3 "$src/patch.py" "$r"
+python3 port/lab10/cache.py "$r"
+for f in header.ut themes/argon/head.ut; do
+ grep -q 'luci.js?v=.*-q10-lab89-' "$r/usr/share/ucode/luci/template/$f"
+done
+qemu-aarch64 -L "$r" "$r/usr/bin/ucode" -T -c -o "$w/footer.uc" "$r/usr/share/ucode/luci/template/footer.ut"
+qemu-aarch64 -L "$r" "$r/usr/bin/lua5.1" -e "assert(loadfile('$r/usr/lib/q10/q10-ppe.lua'))"
+for f in etc/init.d/{log,q10-services} usr/libexec/q10-sim-read usr/sbin/{q10-qdma-flow,q10-qdma-trial,q10-usb-up,q10-sim-watch,q10-ports,q10-diag} usr/libexec/{q10-ppe-control,q10-sqm,q10-flow,q10-md-recover,q10-cell-watch,q10-wifi-watch,rpcd/q10,rpcd/q10-uplink-probe};do
+ sh -n "$r/$f"
+ qemu-aarch64 -L "$r" "$r/bin/busybox" sh -n "$r/$f"
+done
+python3 port/lab86/test-recovery.py "$r"
+python3 port/lab86/test-sim.py "$r"
+python3 "$src/test_modes.py" "$r"
+diff -qr --no-dereference "$base/root" "$r" > "$w/changes" || test "$?" = 1
+. "$ubi_base/ubi61.sh"
+key="$HOME/.local/share/q10-signing/rootfs-ed25519.pem"
+cp "$(cat out/lab86/last)/root/usr/libexec/q10-image" "$w/p19/"
+cp "$r/usr/libexec/q10-image" "$dst/"
+sed 's/nvmex-P20\/P20/nvmex-P20-Lab89\/P20/;s/P19_REJECTS_P20_OK/LAB86_REJECTS_LAB89_OK/' "$tools/sign28.sh" >"$w/sign89.sh"
+(cd "$dst"; . "$w/sign89.sh")
+for lab in 87 88; do
+ install -m755 "out/lab$lab/q10-image.arm64" "$w/p19/check-$lab"
+ if qemu-aarch64 "$w/p19/check-$lab" offline "$dst/Q10-P20-LuCI.ubi" >"$w/reject-$lab" 2>&1;then exit 1;fi
+ grep -q '签名' "$w/reject-$lab" || { cat "$w/reject-$lab"; exit 1; }
+ echo "PASS Lab$lab rejects Lab89"
+done
+cp "$dst/Q10-P20-LuCI.ubi" "$out/Lab89-LuCI.ubi"
+cp "$dst/rootfs-p20.ubi" "$out/rootfs.ubi"
+printf '%s\n' "$w" > "$out/last"
+cp "$w/changes" "$out/changes.txt"
+(cd "$out"; sha256sum rootfs.ubi Lab89-LuCI.ubi >final-check; cat final-check)
