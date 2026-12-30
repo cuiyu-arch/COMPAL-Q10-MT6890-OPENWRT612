@@ -1,0 +1,41 @@
+name: build-x12
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [x12]
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    name: X12 · kernel, device tree and modules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install ARM64 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang-18 lld-18 llvm-18 \
+            flex bison bc libssl-dev libelf-dev openssl \
+            patch xz-utils device-tree-compiler kmod python3
+          clang-18 --version | head -1
+      - name: Check build scripts
+        run: |
+          bash -n port/x12/kernel.sh port/x12/collect.sh
+      - name: Build the X12 kernel, device tree and modules
+        run: |
+          bash port/x12/kernel.sh
+          out=$(cat out/source-x12.last)
+          (cd "$out" && sha256sum -c SHA256SUMS)
+          echo "release=$out" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x12-linux-6.12.122
+          path: ${{ env.release }}/
+          if-no-files-found: error

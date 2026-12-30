@@ -1,0 +1,3658 @@
+--- a/arch/arm64/boot/dts/mediatek/Makefile
++++ b/arch/arm64/boot/dts/mediatek/Makefile
+@@ -90,3 +90,5 @@
+ # Device tree overlays support
+ DTC_FLAGS_mt7986a-bananapi-bpi-r3 := -@
+ DTC_FLAGS_mt7986a-bananapi-bpi-r3-mini := -@
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt6890-meteor2.dtb
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt6890-x12.dtb
+--- a/drivers/char/hw_random/Makefile
++++ b/drivers/char/hw_random/Makefile
+@@ -50,3 +50,4 @@
+ obj-$(CONFIG_HW_RANDOM_POLARFIRE_SOC) += mpfs-rng.o
+ obj-$(CONFIG_HW_RANDOM_ROCKCHIP) += rockchip-rng.o
+ obj-$(CONFIG_HW_RANDOM_JH7110) += jh7110-trng.o
++obj-$(CONFIG_HW_RANDOM) += m2-mt67xx-rng.o
+--- a/drivers/clk/clk.c
++++ b/drivers/clk/clk.c
+@@ -1521,7 +1521,7 @@
+ 		clk_core_disable_unprepare(core->parent);
+ }
+ 
+-static bool clk_ignore_unused __initdata;
++static bool clk_ignore_unused __initdata = true; /* Meteor2 bring-up (apply.py 12) */
+ static int __init clk_ignore_unused_setup(char *__unused)
+ {
+ 	clk_ignore_unused = true;
+--- a/drivers/clk/mediatek/Kconfig
++++ b/drivers/clk/mediatek/Kconfig
+@@ -1029,4 +1029,13 @@
+ 	help
+ 	  This driver supports MediaTek MT8516 audsys clocks.
+ 
++config COMMON_CLK_MT6890
++	bool "Clock driver for MediaTek MT6890"
++	depends on ARM64 || COMPILE_TEST
++	select COMMON_CLK_MEDIATEK
++	default ARCH_MEDIATEK
++	help
++	  This driver supports MediaTek MT6890 (T750) system clocks
++	  (topckgen/infracfg/pericfg/apmixedsys), from the vendor SDK source.
++
+ endmenu
+--- a/drivers/clk/mediatek/Makefile
++++ b/drivers/clk/mediatek/Makefile
+@@ -154,3 +154,4 @@
+ obj-$(CONFIG_COMMON_CLK_MT8365_VENC) += clk-mt8365-venc.o
+ obj-$(CONFIG_COMMON_CLK_MT8516) += clk-mt8516-apmixedsys.o clk-mt8516.o
+ obj-$(CONFIG_COMMON_CLK_MT8516_AUDSYS) += clk-mt8516-aud.o
++obj-$(CONFIG_COMMON_CLK_MT6890) += clk-mt6890.o clk-bringup-mt6890.o
+--- a/drivers/cpufreq/Makefile
++++ b/drivers/cpufreq/Makefile
+@@ -107,3 +107,4 @@
+ obj-$(CONFIG_SH_CPU_FREQ)		+= sh-cpufreq.o
+ obj-$(CONFIG_SPARC_US2E_CPUFREQ)	+= sparc-us2e-cpufreq.o
+ obj-$(CONFIG_SPARC_US3_CPUFREQ)		+= sparc-us3-cpufreq.o
++obj-$(CONFIG_CPU_FREQ) += mt6890-mcupm.o
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -628,4 +628,6 @@
+ source "drivers/misc/pvpanic/Kconfig"
+ source "drivers/misc/mchp_pci1xxxx/Kconfig"
+ source "drivers/misc/keba/Kconfig"
++source "drivers/misc/mediatek/Kconfig"
++
+ endmenu
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -72,3 +72,4 @@
+ obj-$(CONFIG_NSM)		+= nsm.o
+ obj-$(CONFIG_MARVELL_CN10K_DPI)	+= mrvl_cn10k_dpi.o
+ obj-y				+= keba/
++obj-y += mediatek/
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -634,6 +634,7 @@
+ 	{ .compatible = "mediatek,mt8135-mmc", .data = &mt8135_compat},
+ 	{ .compatible = "mediatek,mt8173-mmc", .data = &mt8173_compat},
+ 	{ .compatible = "mediatek,mt8183-mmc", .data = &mt8183_compat},
++	{ .compatible = "mediatek,mt6880-mmc", .data = &mt8183_compat}, /* Telstra 5G Modem 2 (MT6890): first bring-up, MT8183 host data */
+ 	{ .compatible = "mediatek,mt8516-mmc", .data = &mt8516_compat},
+ 
+ 	{}
+--- a/drivers/net/dsa/mt7530-mdio.c
++++ b/drivers/net/dsa/mt7530-mdio.c
+@@ -127,6 +127,9 @@
+ 			break;
+ 		}
+ 		priv->ports[5 + i].sgmii_pcs = pcs;
++		/* Meteor2: SGMII PLL spread spectrum off, as the vendor mt753x driver (apply.py 16) */
++		regmap_clear_bits(regmap, 0x100, BIT(21));
++		regmap_clear_bits(regmap, 0x110, BIT(30));
+ 	}
+ 
+ 	if (ret && i)
+--- a/drivers/net/dsa/mt7530.c
++++ b/drivers/net/dsa/mt7530.c
+@@ -3,6 +3,8 @@
+  * Mediatek MT7530 DSA Switch driver
+  * Copyright (C) 2017 Sean Wang <sean.wang@mediatek.com>
+  */
++#include <linux/debugfs.h>
++#include <linux/seq_file.h>
+ #include <linux/etherdevice.h>
+ #include <linux/if_bridge.h>
+ #include <linux/iopoll.h>
+@@ -2656,6 +2658,9 @@
+ 
+ 	/* Reset the switch through internal reset */
+ 	mt7530_write(priv, MT7530_SYS_CTRL, SYS_CTRL_SW_RST | SYS_CTRL_REG_RST);
++	/* Meteor2: as the vendor mt7531_sw_init (apply.py 18): settle, MDC Schmitt trigger on */
++	usleep_range(10, 20);
++	mt7530_set(priv, 0x7f04, BIT(5));
+ 
+ 	if (!priv->p5_sgmii) {
+ 		mt7531_pll_setup(priv);
+@@ -2701,6 +2706,14 @@
+ 					 0);
+ 	}
+ 
++	/* Meteor2: as the vendor mt7531_sw_init (apply.py 18): no AFIFO reset (extra short IPG),
++	 * collision pool on */
++	for (i = 0; i < MT7530_NUM_PORTS; i++)
++		mt7530_set(priv, 0x3018 + i * 0x100, BIT(31));
++	mt7530_set(priv, 0xb0, BIT(1));
++	mt7530_set(priv, 0xb0, BIT(2));
++	mt7530_set(priv, 0xb0, BIT(0));
++
+ 	ret = mt7531_setup_common(ds);
+ 	if (ret)
+ 		return ret;
+@@ -3058,6 +3071,24 @@
+ 	.pcs_an_restart = mt7530_pcs_an_restart,
+ };
+ 
++/* apply.py 22: bring-up register/MIB dump (debugfs meteor2-mt7531) */
++static int m2_mt7531_show(struct seq_file *s, void *data)
++{
++	struct mt7530_priv *priv = dev_get_drvdata(s->private);
++	static const u32 r[][2] = {
++		{ 0x0010, 0x0024 }, { 0x2200, 0x2214 }, { 0x2600, 0x2614 }, { 0x3200, 0x320c },
++		{ 0x3600, 0x360c }, { 0x4200, 0x42d4 }, { 0x4600, 0x46d4 }, { 0x7000, 0x7038 },
++		{ 0x7a00, 0x7a7c },
++	};
++	int i;
++	u32 a;
++
++	for (i = 0; i < ARRAY_SIZE(r); i++)
++		for (a = r[i][0]; a <= r[i][1]; a += 4)
++			seq_printf(s, "%04x: %08x\n", a, mt7530_read(priv, a));
++	return 0;
++}
++
+ static int
+ mt753x_setup(struct dsa_switch *ds)
+ {
+@@ -3092,6 +3123,7 @@
+ 			mt7530_free_irq(priv);
+ 	}
+ 
++	debugfs_create_devm_seqfile(priv->dev, "meteor2-mt7531", NULL, m2_mt7531_show);	/* apply.py 22 */
+ 	return ret;
+ }
+ 
+--- a/drivers/net/ethernet/mediatek/Makefile
++++ b/drivers/net/ethernet/mediatek/Makefile
+@@ -4,7 +4,7 @@
+ #
+ 
+ obj-$(CONFIG_NET_MEDIATEK_SOC) += mtk_eth.o
+-mtk_eth-y := mtk_eth_soc.o mtk_eth_path.o mtk_ppe.o mtk_ppe_debugfs.o mtk_ppe_offload.o
++mtk_eth-y := mtk_eth_soc.o mtk_sgmii_mt6890.o mtk_eth_path.o mtk_ppe.o mtk_ppe_debugfs.o mtk_ppe_offload.o
+ mtk_eth-$(CONFIG_NET_MEDIATEK_SOC_WED) += mtk_wed.o mtk_wed_mcu.o mtk_wed_wo.o
+ ifdef CONFIG_DEBUG_FS
+ mtk_eth-$(CONFIG_NET_MEDIATEK_SOC_WED) += mtk_wed_debugfs.o
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -92,6 +92,57 @@
+ 	.pse_oq_sta		= 0x0118,
+ };
+ 
++/* MT6890: mtk_reg_map with the v2 QDMA scheduler rate register (apply.py 14) */
++static const struct mtk_reg_map mt6890_reg_map = {
++	.tx_irq_mask		= 0x1a1c,
++	.tx_irq_status		= 0x1a18,
++	.pdma = {
++		.rx_ptr		= 0x0900,
++		.rx_cnt_cfg	= 0x0904,
++		.pcrx_ptr	= 0x0908,
++		.glo_cfg	= 0x0a04,
++		.rst_idx	= 0x0a08,
++		.delay_irq	= 0x0a0c,
++		.irq_status	= 0x0a90,	/* PDMA group 0 (apply.py 15) */
++		.irq_mask	= 0x0a94,	/* PDMA group 0 (apply.py 15) */
++		.adma_rx_dbg0	= 0x0a38,
++		.int_grp	= 0x0a50,
++	},
++	.qdma = {
++		.qtx_cfg	= 0x1800,
++		.qtx_sch	= 0x1804,
++		.rx_ptr		= 0x1900,
++		.rx_cnt_cfg	= 0x1904,
++		.qcrx_ptr	= 0x1908,
++		.glo_cfg	= 0x1a04,
++		.rst_idx	= 0x1a08,
++		.delay_irq	= 0x1a0c,
++		.fc_th		= 0x1a10,
++		.tx_sch_rate	= 0x1b98,	/* MT6890: v2 QDMA layout at the v1 base */
++		.int_grp	= 0x1a20,
++		.hred		= 0x1a44,
++		.ctx_ptr	= 0x1b00,
++		.dtx_ptr	= 0x1b04,
++		.crx_ptr	= 0x1b10,
++		.drx_ptr	= 0x1b14,
++		.fq_head	= 0x1b20,
++		.fq_tail	= 0x1b24,
++		.fq_count	= 0x1b28,
++		.fq_blen	= 0x1b2c,
++	},
++	.gdm1_cnt		= 0x2400,
++	.gdma_to_ppe	= {
++		[0]		= 0x4444,
++	},
++	.ppe_base		= 0x0c00,
++	.wdma_base = {
++		[0]		= 0x2800,
++		[1]		= 0x2c00,
++	},
++	.pse_iq_sta		= 0x0110,
++	.pse_oq_sta		= 0x0118,
++};
++
+ static const struct mtk_reg_map mt7628_reg_map = {
+ 	.tx_irq_mask		= 0x0a28,
+ 	.tx_irq_status		= 0x0a20,
+@@ -283,6 +334,14 @@
+ 	"top_netsys_sync_250m_sel",
+ 	"top_netsys_ppefb_250m_sel",
+ 	"top_netsys_warp_sel",
++	"net_sel",
++	"med_sel",
++	"net_500_sel",
++	"med_mcu_sel",
++	"wed_mcu_sel",
++	"net_2x_sel",
++	"sgmii_sel",
++	"sgmii_sbus_sel",
+ };
+ 
+ void mtk_w32(struct mtk_eth *eth, u32 val, unsigned reg)
+@@ -672,6 +731,12 @@
+ 	struct mtk_eth *eth = mac->hw;
+ 	u32 mcr_cur, mcr_new;
+ 
++	/* MT6890: SerDes analog init, then connect the GMAC (vendor order);
++	 * no-op without mediatek,sgmiisys_phy in DT */
++	if (interface == PHY_INTERFACE_MODE_SGMII ||
++	    phy_interface_mode_is_8023z(interface))
++		mtk_sgmii_phy_mt6890_config(eth, mac->id, interface);
++
+ 	/* Enable SGMII */
+ 	if (interface == PHY_INTERFACE_MODE_SGMII ||
+ 	    phy_interface_mode_is_8023z(interface))
+@@ -710,13 +775,15 @@
+ 
+ 	if (!MTK_HAS_CAPS(soc->caps, MTK_QDMA))
+ 		return;
++	if (soc->qdma_v2)	/* MT6890: no per-link queue rates, as the vendor (apply.py 17) */
++		return;
+ 
+ 	val = MTK_QTX_SCH_MIN_RATE_EN |
+ 	      /* minimum: 10 Mbps */
+ 	      FIELD_PREP(MTK_QTX_SCH_MIN_RATE_MAN, 1) |
+ 	      FIELD_PREP(MTK_QTX_SCH_MIN_RATE_EXP, 4) |
+ 	      MTK_QTX_SCH_LEAKY_BUCKET_SIZE;
+-	if (mtk_is_netsys_v1(eth))
++	if (!mtk_qdma_v2(eth))
+ 		val |= MTK_QTX_SCH_LEAKY_BUCKET_EN;
+ 
+ 	if (IS_ENABLED(CONFIG_SOC_MT7621)) {
+@@ -823,6 +890,9 @@
+ {
+ 	u32 val;
+ 
++	if (of_device_is_compatible(eth->dev->of_node, "mediatek,mt6890-eth"))
++		return;		/* MT6890: hardware default MDC, as the vendor kernel */
++
+ 	/* Configure MDC Divider */
+ 	val = FIELD_PREP(PPSC_MDC_CFG, eth->mdc_divider);
+ 
+@@ -1186,7 +1256,7 @@
+ 				txd->txd3 |= TX_DMA_PREP_ADDR64(dma_addr + i * MTK_QDMA_PAGE_SIZE);
+ 
+ 			txd->txd4 = 0;
+-			if (mtk_is_netsys_v2_or_greater(eth)) {
++			if (mtk_qdma_v2(eth)) {
+ 				txd->txd5 = 0;
+ 				txd->txd6 = 0;
+ 				txd->txd7 = 0;
+@@ -1366,7 +1436,8 @@
+ 		break;
+ 	}
+ 
+-	data |= TX_DMA_SWC_V2 | QID_BITS_V2(info->qid);
++	data |= TX_DMA_SWC_V2 |
++		QID_BITS_V2(eth->soc->qdma_v2 ? 0 : info->qid);	/* apply.py 21: MT6890 queue 0, as the vendor */
+ 	WRITE_ONCE(desc->txd4, data);
+ 
+ 	data = 0;
+@@ -1396,7 +1467,7 @@
+ 	struct mtk_mac *mac = netdev_priv(dev);
+ 	struct mtk_eth *eth = mac->hw;
+ 
+-	if (mtk_is_netsys_v2_or_greater(eth))
++	if (mtk_qdma_v2(eth))
+ 		mtk_tx_set_dma_desc_v2(dev, txd, info);
+ 	else
+ 		mtk_tx_set_dma_desc_v1(dev, txd, info);
+@@ -2305,8 +2376,13 @@
+ 	while ((cpu != dma) && budget) {
+ 		u32 next_cpu = desc->txd2;
+ 
++		/* apply.py 25: MT6890 (qdma_v2 on version 1) owns the CURRENT descriptor, as the vendor checks */
++		if (eth->soc->qdma_v2 && eth->soc->version == 1 &&
++		    (desc->txd3 & TX_DMA_OWNER_CPU) == 0)
++			break;
+ 		desc = mtk_qdma_phys_to_virt(ring, desc->txd2);
+-		if ((desc->txd3 & TX_DMA_OWNER_CPU) == 0)
++		if (!(eth->soc->qdma_v2 && eth->soc->version == 1) &&
++		    (desc->txd3 & TX_DMA_OWNER_CPU) == 0)
+ 			break;
+ 
+ 		tx_buf = mtk_desc_to_tx_buf(ring, desc,
+@@ -2513,7 +2589,7 @@
+ 		txd->txd2 = next_ptr;
+ 		txd->txd3 = TX_DMA_LS0 | TX_DMA_OWNER_CPU;
+ 		txd->txd4 = 0;
+-		if (mtk_is_netsys_v2_or_greater(eth)) {
++		if (mtk_qdma_v2(eth)) {
+ 			txd->txd5 = 0;
+ 			txd->txd6 = 0;
+ 			txd->txd7 = 0;
+@@ -2566,15 +2642,19 @@
+ 			      FIELD_PREP(MTK_QTX_SCH_MIN_RATE_MAN, 1) |
+ 			      FIELD_PREP(MTK_QTX_SCH_MIN_RATE_EXP, 4) |
+ 			      MTK_QTX_SCH_LEAKY_BUCKET_SIZE;
+-			if (mtk_is_netsys_v1(eth))
++			if (!mtk_qdma_v2(eth))
+ 				val |= MTK_QTX_SCH_LEAKY_BUCKET_EN;
++			if (eth->soc->qdma_v2)	/* MT6890: no shaping, as the vendor (apply.py 17) */
++				val = 0;
+ 			mtk_w32(eth, val, soc->reg_map->qdma.qtx_sch + ofs);
+ 			ofs += MTK_QTX_OFFSET;
+ 		}
+-		val = MTK_QDMA_TX_SCH_MAX_WFQ | (MTK_QDMA_TX_SCH_MAX_WFQ << 16);
+-		mtk_w32(eth, val, soc->reg_map->qdma.tx_sch_rate);
+-		if (mtk_is_netsys_v2_or_greater(eth))
+-			mtk_w32(eth, val, soc->reg_map->qdma.tx_sch_rate + 4);
++		if (!eth->soc->qdma_v2) {	/* MT6890: rate registers left at reset (apply.py 17) */
++			val = MTK_QDMA_TX_SCH_MAX_WFQ | (MTK_QDMA_TX_SCH_MAX_WFQ << 16);
++			mtk_w32(eth, val, soc->reg_map->qdma.tx_sch_rate);
++			if (mtk_qdma_v2(eth))
++				mtk_w32(eth, val, soc->reg_map->qdma.tx_sch_rate + 4);
++		}
+ 	} else {
+ 		mtk_w32(eth, ring->phys_pdma, MT7628_TX_BASE_PTR0);
+ 		mtk_w32(eth, ring_size, MT7628_TX_MAX_CNT0);
+@@ -3140,6 +3220,8 @@
+ 		mtk_w32(eth, FC_THRES_DROP_MODE | FC_THRES_DROP_EN |
+ 			FC_THRES_MIN, eth->soc->reg_map->qdma.fc_th);
+ 		mtk_w32(eth, 0x0, eth->soc->reg_map->qdma.hred);
++		if (eth->soc->qdma_v2)	/* MT6890: the vendor kernel's value */
++			mtk_w32(eth, 0x01014444, eth->soc->reg_map->qdma.fc_th);
+ 	}
+ 
+ 	return 0;
+@@ -3336,6 +3418,8 @@
+ 			       MTK_CHK_DDONE_EN;
+ 		else
+ 			val |= MTK_RX_BT_32DWORDS;
++		if (eth->soc->qdma_v2)
++			val = 0x95404535;	/* MT6890: the vendor kernel's value */
+ 		mtk_w32(eth, val, reg_map->qdma.glo_cfg);
+ 
+ 		mtk_w32(eth,
+@@ -3447,6 +3531,12 @@
+ 
+ 	ppe_num = eth->soc->ppe_num;
+ 
++	/* apply.py 30: MT6890 DSA conduit already up: only its queues were stopped */
++	if (mac->m2_kept) {
++		netif_tx_start_all_queues(dev);
++		return 0;
++	}
++
+ 	err = phylink_of_phy_connect(mac->phylink, mac->of_node, 0);
+ 	if (err) {
+ 		netdev_err(dev, "%s: could not attach PHY: %d\n", __func__,
+@@ -3489,6 +3579,10 @@
+ 			}
+ 			mtk_gdm_config(eth, target_mac->id, gdm_config);
+ 		}
++		if (soc->qdma_v2) {	/* MT6890: "Reset and enable PSE", as the vendor (apply.py 15) */
++			mtk_w32(eth, RST_GL_PSE, MTK_RST_GL);
++			mtk_w32(eth, 0, MTK_RST_GL);
++		}
+ 
+ 		mtu = mtk_max_gmac_mtu(eth);
+ 		for (i = 0; i < ARRAY_SIZE(eth->ppe); i++)
+@@ -3509,6 +3603,9 @@
+ 	if (mtk_is_netsys_v2_or_greater(eth))
+ 		return 0;
+ 
++	if (mtk_uses_dsa(dev) && eth->soc->qdma_v2 && eth->soc->version == 1)
++		mac->m2_kept = true;	/* apply.py 30 */
++
+ 	if (mtk_uses_dsa(dev) && !eth->prog) {
+ 		for (i = 0; i < ARRAY_SIZE(eth->dsa_meta); i++) {
+ 			struct metadata_dst *md_dst = eth->dsa_meta[i];
+@@ -3568,6 +3665,12 @@
+ 	struct mtk_eth *eth = mac->hw;
+ 	int i;
+ 
++	/* apply.py 30: MT6890 DSA conduit: stop the queues only, keep the link to the switch */
++	if (mac->m2_kept) {
++		netif_tx_disable(dev);
++		return 0;
++	}
++
+ 	phylink_stop(mac->phylink);
+ 
+ 	netif_tx_disable(dev);
+@@ -3804,7 +3907,10 @@
+ 		val = RSTCTRL_PPE0;
+ 	}
+ 
+-	ethsys_reset(eth, RSTCTRL_ETH | RSTCTRL_FE | val);
++	if (of_device_is_compatible(eth->dev->of_node, "mediatek,mt6890-eth"))
++		ethsys_reset(eth, val);		/* MT6890: PPE only, as the vendor kernel */
++	else
++		ethsys_reset(eth, RSTCTRL_ETH | RSTCTRL_FE | val);
+ 
+ 	if (mtk_is_netsys_v3_or_greater(eth))
+ 		regmap_write(eth->ethsys, ETHSYS_FE_RST_CHK_IDLE_EN,
+@@ -3984,7 +4090,8 @@
+ 			goto err_disable_pm;
+ 	}
+ 
+-	if (eth->ethsys)
++	if (eth->ethsys &&
++	    !of_device_is_compatible(eth->dev->of_node, "mediatek,mt6890-eth"))
+ 		regmap_update_bits(eth->ethsys, ETHSYS_DMA_AG_MAP, dma_mask,
+ 				   of_dma_is_coherent(eth->dma_dev->of_node) * dma_mask);
+ 
+@@ -4148,6 +4255,9 @@
+ 		mtk_w32(eth, 0x00000004, MTK_CDMM_THRES);
+ 	}
+ 
++	if (of_device_is_compatible(eth->dev->of_node, "mediatek,mt6890-eth"))
++		mtk_hw_init_mt6890(eth);
++
+ 	return 0;
+ 
+ err_disable_pm:
+@@ -4883,6 +4993,15 @@
+ 		eth->sgmii_pcs[i] = mtk_pcs_lynxi_create(eth->dev, regmap,
+ 							 eth->soc->ana_rgc3,
+ 							 flags);
++
++		/* MT6890: companion SGMII PHY analog block (optional) */
++		np = of_parse_phandle(eth->dev->of_node, "mediatek,sgmiisys_phy", i);
++		if (np) {
++			eth->sgmii_phy_regmap[i] = syscon_node_to_regmap(np);
++			if (IS_ERR(eth->sgmii_phy_regmap[i]))
++				eth->sgmii_phy_regmap[i] = NULL;
++			of_node_put(np);
++		}
+ 	}
+ 
+ 	return 0;
+@@ -4894,6 +5013,7 @@
+ 	struct device_node *mac_np;
+ 	struct mtk_eth *eth;
+ 	int err, i;
++	bool headless;
+ 
+ 	eth = devm_kzalloc(&pdev->dev, sizeof(*eth), GFP_KERNEL);
+ 	if (!eth)
+@@ -5079,23 +5199,45 @@
+ 		}
+ 	}
+ 
+-	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SHARED_INT)) {
+-		err = devm_request_irq(eth->dev, eth->irq[MTK_FE_IRQ_SHARED],
+-				       mtk_handle_irq, 0,
+-				       dev_name(eth->dev), eth);
++	/* On the exact X12 headless FE, no MAC owns the packet IRQs.
++	 * Keep normal resources and hardware init; avoid exposing the packet
++	 * handlers before NAPI exists when no netdev can ever enable it.
++	 */
++	headless = of_machine_is_compatible("mediatek,necpf") &&
++		   of_machine_is_compatible("mediatek,mt6890") &&
++		   of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6890-eth");
++	if (headless) {
++		struct device_node *eth_np;
++
++		eth_np = of_find_node_by_path("/soc/ethernet@15100000");
++		headless = eth_np && eth_np == pdev->dev.of_node;
++		of_node_put(eth_np);
++	}
++	for (i = 0; i < MTK_MAX_DEVS; i++)
++		if (eth->netdev[i])
++			headless = false;
++
++	if (headless) {
++		dev_info(eth->dev, "X12 headless FE: no MAC, packet IRQs not requested\n");
+ 	} else {
+-		err = devm_request_irq(eth->dev, eth->irq[MTK_FE_IRQ_TX],
+-				       mtk_handle_irq_tx, 0,
+-				       dev_name(eth->dev), eth);
++		if (MTK_HAS_CAPS(eth->soc->caps, MTK_SHARED_INT)) {
++			err = devm_request_irq(eth->dev, eth->irq[MTK_FE_IRQ_SHARED],
++					       mtk_handle_irq, 0,
++					       dev_name(eth->dev), eth);
++		} else {
++			err = devm_request_irq(eth->dev, eth->irq[MTK_FE_IRQ_TX],
++					       mtk_handle_irq_tx, 0,
++					       dev_name(eth->dev), eth);
++			if (err)
++				goto err_free_dev;
++
++			err = devm_request_irq(eth->dev, eth->irq[MTK_FE_IRQ_RX],
++					       mtk_handle_irq_rx, 0,
++					       dev_name(eth->dev), eth);
++		}
+ 		if (err)
+ 			goto err_free_dev;
+-
+-		err = devm_request_irq(eth->dev, eth->irq[MTK_FE_IRQ_RX],
+-				       mtk_handle_irq_rx, 0,
+-				       dev_name(eth->dev), eth);
+ 	}
+-	if (err)
+-		goto err_free_dev;
+ 
+ 	/* No MT7628/88 support yet */
+ 	if (!MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7628)) {
+@@ -5156,8 +5298,9 @@
+ 	}
+ 
+ 	platform_set_drvdata(pdev, eth);
+-	schedule_delayed_work(&eth->reset.monitor_work,
+-			      MTK_DMA_MONITOR_TIMEOUT);
++	if (!eth->soc->qdma_v2)	/* MT6890: no DMA hang monitor, as the vendor (apply.py 15) */
++		schedule_delayed_work(&eth->reset.monitor_work,
++				      MTK_DMA_MONITOR_TIMEOUT);
+ 
+ 	return 0;
+ 
+@@ -5463,6 +5606,42 @@
+ 	},
+ };
+ 
++static const struct mtk_soc_data mt6890_data = {
++	/* register layout matches the classic (mt7622-generation) map on the
++	 * SGMII paths this board uses; PPE offload is left off for bring-up.
++	 * MTK_QDMA: the vendor driver transmits through QDMA (irq[1]) and
++	 * receives through PDMA (irq[2]), like MT7622; without it mainline
++	 * would use its MT7628-only PDMA transmit path.
++	 * MTK_MUX_GMAC12_TO_GEPHY_SGMII: sets ETHSYS_SYSCFG0 bit 9 (GMAC1) and
++	 * bit 8 (GMAC2) to connect the GMACs to their SerDes; the vendor
++	 * driver ends its SGMII path setup with exactly those two bits
++	 * (0x3 << 8). Without it nothing sets them. */
++	.reg_map = &mt6890_reg_map,
++	.ana_rgc3 = 0x128,
++	.caps = MTK_GMAC1_SGMII | MTK_GMAC2_SGMII | MTK_QDMA |
++		MTK_MUX_GMAC12_TO_GEPHY_SGMII,
++	.hw_features = NETIF_F_RXCSUM,	/* plain pipe, see apply.py 14 */
++	.required_clks = MT6890_CLKS_BITMAP,
++	.required_pctl = false,
++	.version = 1,
++	.qdma_v2 = true,
++	.tx = {
++		.desc_size = sizeof(struct mtk_tx_dma_v2),
++		.dma_max_len = MTK_TX_DMA_BUF_LEN_V2,
++		.dma_len_offset = 8,
++		.dma_size = MTK_DMA_SIZE(2K),
++		.fq_dma_size = MTK_DMA_SIZE(2K),
++	},
++	.rx = {
++		.desc_size = sizeof(struct mtk_rx_dma),
++		.irq_done_mask = MTK_RX_DONE_INT,
++		.dma_l4_valid = RX_DMA_L4_VALID,
++		.dma_size = MTK_DMA_SIZE(2K),
++		.dma_max_len = MTK_TX_DMA_BUF_LEN,
++		.dma_len_offset = 16,
++	},
++};
++
+ const struct of_device_id of_mtk_match[] = {
+ 	{ .compatible = "mediatek,mt2701-eth", .data = &mt2701_data },
+ 	{ .compatible = "mediatek,mt7621-eth", .data = &mt7621_data },
+@@ -5472,6 +5651,7 @@
+ 	{ .compatible = "mediatek,mt7981-eth", .data = &mt7981_data },
+ 	{ .compatible = "mediatek,mt7986-eth", .data = &mt7986_data },
+ 	{ .compatible = "mediatek,mt7988-eth", .data = &mt7988_data },
++	{ .compatible = "mediatek,mt6890-eth", .data = &mt6890_data },
+ 	{ .compatible = "ralink,rt5350-eth", .data = &rt5350_data },
+ 	{},
+ };
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+@@ -751,6 +751,14 @@
+ 	MTK_CLK_TOP_NETSYS_SYNC_250M_SEL,
+ 	MTK_CLK_TOP_NETSYS_PPEFB_250M_SEL,
+ 	MTK_CLK_TOP_NETSYS_WARP_SEL,
++	MTK_CLK_MT6890_NET_SEL,
++	MTK_CLK_MT6890_MED_SEL,
++	MTK_CLK_MT6890_NET_500_SEL,
++	MTK_CLK_MT6890_MED_MCU_SEL,
++	MTK_CLK_MT6890_WED_MCU_SEL,
++	MTK_CLK_MT6890_NET_2X_SEL,
++	MTK_CLK_MT6890_SGMII_SEL,
++	MTK_CLK_MT6890_SGMII_SBUS_SEL,
+ 	MTK_CLK_MAX
+ };
+ 
+@@ -1169,6 +1177,7 @@
+ 	u8		offload_version;
+ 	u8		hash_offset;
+ 	u8		version;
++	bool		qdma_v2;	/* MT6890: v2 QDMA (TX descriptors, scheduler) on a v1 NETSYS */
+ 	u8		ppe_num;
+ 	u16		foe_entry_size;
+ 	netdev_features_t hw_features;
+@@ -1259,6 +1268,7 @@
+ 	struct regmap			*ethsys;
+ 	struct regmap			*infra;
+ 	struct phylink_pcs		*sgmii_pcs[MTK_MAX_DEVS];
++	struct regmap			*sgmii_phy_regmap[MTK_MAX_DEVS];
+ 	struct regmap			*pctl;
+ 	bool				hwlro;
+ 	refcount_t			dma_refcnt;
+@@ -1318,6 +1328,7 @@
+  * @hw_stats:		Packet statistics counter
+  */
+ struct mtk_mac {
++	bool				m2_kept;	/* apply.py 30: MT6890 conduit stays up */
+ 	int				id;
+ 	phy_interface_t			interface;
+ 	u8				ppe_idx;
+@@ -1346,6 +1357,11 @@
+ 	return eth->soc->version > 1;
+ }
+ 
++static inline bool mtk_qdma_v2(struct mtk_eth *eth)
++{
++	return mtk_is_netsys_v2_or_greater(eth) || eth->soc->qdma_v2;
++}
++
+ static inline bool mtk_is_netsys_v3_or_greater(struct mtk_eth *eth)
+ {
+ 	return eth->soc->version > 2;
+@@ -1451,4 +1467,16 @@
+ void mtk_eth_set_dma_device(struct mtk_eth *eth, struct device *dma_dev);
+ 
+ 
++
++/* MT6890 (from the vendor driver): the netsys clock gates we manage */
++#define MT6890_CLKS_BITMAP	(BIT_ULL(MTK_CLK_MT6890_NET_SEL) | \
++	 BIT_ULL(MTK_CLK_MT6890_MED_SEL) | BIT_ULL(MTK_CLK_MT6890_NET_500_SEL) | \
++	 BIT_ULL(MTK_CLK_MT6890_MED_MCU_SEL) | BIT_ULL(MTK_CLK_MT6890_WED_MCU_SEL) | \
++	 BIT_ULL(MTK_CLK_MT6890_NET_2X_SEL) | BIT_ULL(MTK_CLK_MT6890_SGMII_SEL) | \
++	 BIT_ULL(MTK_CLK_MT6890_SGMII_SBUS_SEL))
++
++void mtk_sgmii_phy_mt6890_config(struct mtk_eth *eth, int id,
++				 phy_interface_t interface);
++void mtk_hw_init_mt6890(struct mtk_eth *eth);
++
+ #endif /* MTK_ETH_H */
+--- a/drivers/net/pcs/pcs-mtk-lynxi.c
++++ b/drivers/net/pcs/pcs-mtk-lynxi.c
+@@ -264,8 +264,7 @@
+ 		return NULL;
+ 
+ 	if (id != SGMII_LYNXI_DEV_ID) {
+-		dev_err(dev, "unknown PCS device id %08x\n", id);
+-		return NULL;
++		dev_warn(dev, "unknown PCS device id %08x, using it as LynxI\n", id); /* Meteor2: continue */
+ 	}
+ 
+ 	ret = regmap_read(regmap, SGMSYS_PCS_SCRATCH, &ver);
+@@ -274,11 +273,10 @@
+ 
+ 	ver = FIELD_GET(SGMII_DEV_VERSION, ver);
+ 	if (ver != 0x1) {
+-		dev_err(dev, "unknown PCS device version %04x\n", ver);
+-		return NULL;
++		dev_warn(dev, "unknown PCS device version %04x, using it as LynxI\n", ver); /* Meteor2: continue */
+ 	}
+ 
+-	dev_dbg(dev, "MediaTek LynxI SGMII PCS (id 0x%08x, ver 0x%04x)\n", id,
++	dev_info(dev, "MediaTek LynxI SGMII PCS (id 0x%08x, ver 0x%04x)\n", id,
+ 		ver);
+ 
+ 	mpcs = kzalloc(sizeof(*mpcs), GFP_KERNEL);
+--- a/drivers/net/phy/aquantia/aquantia_main.c
++++ b/drivers/net/phy/aquantia/aquantia_main.c
+@@ -25,6 +25,7 @@
+ #define PHY_ID_AQR111	0x03a1b610
+ #define PHY_ID_AQR111B0	0x03a1b612
+ #define PHY_ID_AQR112	0x03a1b662
++#define PHY_ID_AQR112C	0x03a1b792
+ #define PHY_ID_AQR412	0x03a1b712
+ #define PHY_ID_AQR113	0x31c31c40
+ #define PHY_ID_AQR113C	0x31c31c12
+@@ -953,6 +954,29 @@
+ 	.led_polarity_set = aqr_phy_led_polarity_set,
+ },
+ {
++	PHY_ID_MATCH_MODEL(PHY_ID_AQR112C),
++	.name		= "Aquantia AQR112C",
++	.probe		= aqr107_probe,
++	.config_aneg    = aqr_config_aneg,
++	.config_intr	= aqr_config_intr,
++	.handle_interrupt = aqr_handle_interrupt,
++	.get_tunable    = aqr107_get_tunable,
++	.set_tunable    = aqr107_set_tunable,
++	.suspend	= aqr107_suspend,
++	.resume		= aqr107_resume,
++	.read_status	= aqr107_read_status,
++	.get_rate_matching = aqr107_get_rate_matching,
++	.get_sset_count = aqr107_get_sset_count,
++	.get_strings	= aqr107_get_strings,
++	.get_stats	= aqr107_get_stats,
++	.link_change_notify = aqr107_link_change_notify,
++	.led_brightness_set = aqr_phy_led_brightness_set,
++	.led_hw_is_supported = aqr_phy_led_hw_is_supported,
++	.led_hw_control_set = aqr_phy_led_hw_control_set,
++	.led_hw_control_get = aqr_phy_led_hw_control_get,
++	.led_polarity_set = aqr_phy_led_polarity_set,
++},
++{
+ 	PHY_ID_MATCH_MODEL(PHY_ID_AQR412),
+ 	.name		= "Aquantia AQR412",
+ 	.probe		= aqr107_probe,
+@@ -1107,6 +1131,7 @@
+ 	{ PHY_ID_MATCH_MODEL(PHY_ID_AQR111) },
+ 	{ PHY_ID_MATCH_MODEL(PHY_ID_AQR111B0) },
+ 	{ PHY_ID_MATCH_MODEL(PHY_ID_AQR112) },
++	{ PHY_ID_MATCH_MODEL(PHY_ID_AQR112C) },
+ 	{ PHY_ID_MATCH_MODEL(PHY_ID_AQR412) },
+ 	{ PHY_ID_MATCH_MODEL(PHY_ID_AQR113) },
+ 	{ PHY_ID_MATCH_MODEL(PHY_ID_AQR113C) },
+--- a/drivers/net/wireless/mediatek/mt76/mt7915/eeprom.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7915/eeprom.c
+@@ -2,6 +2,7 @@
+ /* Copyright (C) 2020 MediaTek Inc. */
+ 
+ #include <linux/firmware.h>
++#include <linux/pci.h>
+ #include <linux/moduleparam.h>
+ #include "mt7915.h"
+ #include "eeprom.h"
+@@ -135,6 +136,26 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	/* apply.py 26: the board's calibration, per PCI domain (meteor2) */
++	if (!ret && dev_is_pci(dev->mt76.dev)) {
++		const struct firmware *fw = NULL;
++		char name[48];
++
++		snprintf(name, sizeof(name), "mediatek/meteor2-eeprom-%04x.bin",
++			 pci_domain_nr(to_pci_dev(dev->mt76.dev)->bus));
++		if (!request_firmware_direct(&fw, name, dev->mt76.dev) && fw->size >= eeprom_size) {
++			memcpy(dev->mt76.eeprom.data, fw->data, eeprom_size);
++			/* each chip's band, as the stock driver's profiles: pcie0 = 5 GHz, pcie1 = 2.4 GHz (the board's
++			 * EEPROMs leave it unset, which reads as dual band: OpenWrt then put both radios on 5 GHz) */
++			u8p_replace_bits(&dev->mt76.eeprom.data[MT_EE_WIFI_CONF],
++					 pci_domain_nr(to_pci_dev(dev->mt76.dev)->bus) ? MT_EE_BAND_SEL_2GHZ : MT_EE_BAND_SEL_5GHZ,
++					 MT_EE_WIFI_CONF0_BAND_SEL);
++			dev_info(dev->mt76.dev, "EEPROM from %s\n", name);
++			ret = 1;
++		}
++		release_firmware(fw);
++	}
++
+ 	if (ret) {
+ 		dev->flash_mode = true;
+ 	} else {
+--- a/drivers/nvmem/Makefile
++++ b/drivers/nvmem/Makefile
+@@ -83,3 +83,4 @@
+ nvmem_zynqmp_nvmem-y			:= zynqmp_nvmem.o
+ obj-$(CONFIG_NVMEM_QORIQ_EFUSE)		+= nvmem-qoriq-efuse.o
+ nvmem-qoriq-efuse-y			:= qoriq-efuse.o
++obj-$(CONFIG_NVMEM) += m2-mtk-devinfo.o
+--- a/drivers/pci/controller/pcie-mediatek-gen3.c
++++ b/drivers/pci/controller/pcie-mediatek-gen3.c
+@@ -6,38 +6,61 @@
+  * Author: Jianjun Wang <jianjun.wang@mediatek.com>
+  */
+ 
+-#include <linux/bitfield.h>
++#include <linux/arm-smccc.h>
+ #include <linux/clk.h>
+-#include <linux/clk-provider.h>
+ #include <linux/delay.h>
+ #include <linux/iopoll.h>
+ #include <linux/irq.h>
+ #include <linux/irqchip/chained_irq.h>
+ #include <linux/irqdomain.h>
+ #include <linux/kernel.h>
+-#include <linux/module.h>
+ #include <linux/msi.h>
+-#include <linux/of_device.h>
++#include <linux/module.h>
++#include <linux/of_address.h>
++#include <linux/of_clk.h>
+ #include <linux/of_pci.h>
++#include <linux/of_platform.h>
+ #include <linux/pci.h>
++#include <linux/phy/pcie.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/reset.h>
++#include <linux/soc/mediatek/mtk_sip_svc.h>
+ 
+ #include "../pci.h"
+ 
++/* PCIe per-port registers */
++#define PCIE_BASE_CONF_REG		0x14
++#define PCIE_SUPPORT_SPEED_MASK		GENMASK(15, 8)
++#define PCIE_SUPPORT_SPEED_SHIFT	8
++#define PCIE_SUPPORT_SPEED_2_5GT	BIT(8)
++#define PCIE_SUPPORT_SPEED_5_0GT	BIT(9)
++#define PCIE_SUPPORT_SPEED_8_0GT	BIT(10)
++#define PCIE_SUPPORT_SPEED_16_0GT	BIT(11)
++
+ #define PCIE_SETTING_REG		0x80
++#define PCIE_RC_MODE			BIT(0)
++#define PCIE_GEN_SUPPORT_MASK		GENMASK(14, 12)
++#define PCIE_GEN_SUPPORT_SHIFT		12
++#define PCIE_GEN2_SUPPORT		BIT(12)
++#define PCIE_GEN3_SUPPORT		BIT(13)
++#define PCIE_GEN4_SUPPORT		BIT(14)
++
++#define PCIE_GEN_SUPPORT(max_lspd) \
++	GENMASK((max_lspd) - 2 + PCIE_GEN_SUPPORT_SHIFT, PCIE_GEN_SUPPORT_SHIFT)
++
++#define PCIE_TARGET_SPEED_MASK          GENMASK(3, 0)
++
++#define PCIE_VCORE_550_MILLIVOLT	0
++#define PCIE_VCORE_600_MILLIVOLT	1
++
+ #define PCIE_PCI_IDS_1			0x9c
+ #define PCI_CLASS(class)		(class << 8)
+-#define PCIE_RC_MODE			BIT(0)
+ 
+-#define PCIE_EQ_PRESET_01_REG		0x100
+-#define PCIE_VAL_LN0_DOWNSTREAM		GENMASK(6, 0)
+-#define PCIE_VAL_LN0_UPSTREAM		GENMASK(14, 8)
+-#define PCIE_VAL_LN1_DOWNSTREAM		GENMASK(22, 16)
+-#define PCIE_VAL_LN1_UPSTREAM		GENMASK(30, 24)
++#define PCIE_PEX_LINK			0xc8
++#define ASPM_L1_TIMER_RECOUNT		BIT(21)
+ 
+ #define PCIE_CFGNUM_REG			0x140
+ #define PCIE_CFG_DEVFN(devfn)		((devfn) & GENMASK(7, 0))
+@@ -45,8 +68,12 @@
+ #define PCIE_CFG_BYTE_EN(bytes)		(((bytes) << 16) & GENMASK(19, 16))
+ #define PCIE_CFG_FORCE_BYTE_EN		BIT(20)
+ #define PCIE_CFG_OFFSET_ADDR		0x1000
+-#define PCIE_CFG_HEADER(bus, devfn) \
+-	(PCIE_CFG_BUS(bus) | PCIE_CFG_DEVFN(devfn))
++#define PCIE_CFG_HEADER(devfn, bus) \
++	(PCIE_CFG_DEVFN(devfn) | PCIE_CFG_BUS(bus))
++
++#define PCIE_CFG_HEADER_FORCE_BE(devfn, bus, bytes) \
++	(PCIE_CFG_HEADER(devfn, bus) | PCIE_CFG_BYTE_EN(bytes) \
++	 | PCIE_CFG_FORCE_BYTE_EN)
+ 
+ #define PCIE_RST_CTRL_REG		0x148
+ #define PCIE_MAC_RSTB			BIT(0)
+@@ -54,9 +81,15 @@
+ #define PCIE_BRG_RSTB			BIT(2)
+ #define PCIE_PE_RSTB			BIT(3)
+ 
++#define PCIE_MISC_STATUS_REG		0x14C
++#define PCIE_LTR_MSG_RECEIVED		BIT(0)
++#define PCIE_PCIE_MSG_RECEIVED		BIT(1)
++
+ #define PCIE_LTSSM_STATUS_REG		0x150
+ #define PCIE_LTSSM_STATE_MASK		GENMASK(28, 24)
+ #define PCIE_LTSSM_STATE(val)		((val & PCIE_LTSSM_STATE_MASK) >> 24)
++#define PCIE_LTSSM_STATE_L0		0x10
++#define PCIE_LTSSM_STATE_L1_IDLE	0x13
+ #define PCIE_LTSSM_STATE_L2_IDLE	0x14
+ 
+ #define PCIE_LINK_STATUS_REG		0x154
+@@ -65,26 +98,38 @@
+ #define PCIE_MSI_SET_NUM		8
+ #define PCIE_MSI_IRQS_PER_SET		32
+ #define PCIE_MSI_IRQS_NUM \
+-	(PCIE_MSI_IRQS_PER_SET * PCIE_MSI_SET_NUM)
++	(PCIE_MSI_IRQS_PER_SET * (PCIE_MSI_SET_NUM))
+ 
+ #define PCIE_INT_ENABLE_REG		0x180
+ #define PCIE_MSI_ENABLE			GENMASK(PCIE_MSI_SET_NUM + 8 - 1, 8)
+-#define PCIE_MSI_SHIFT			8
+ #define PCIE_INTX_SHIFT			24
+-#define PCIE_INTX_ENABLE \
+-	GENMASK(PCIE_INTX_SHIFT + PCI_NUM_INTX - 1, PCIE_INTX_SHIFT)
++#define PCIE_MSI_SHIFT			8
++#define PCIE_INTX_MASK			GENMASK(27, 24)
++#define PCIE_MSG_MASK			BIT(28)
++#define PCIE_AER_MASK			BIT(29)
++#define PCIE_PM_MASK			BIT(30)
+ 
+ #define PCIE_INT_STATUS_REG		0x184
+ #define PCIE_MSI_SET_ENABLE_REG		0x190
+ #define PCIE_MSI_SET_ENABLE		GENMASK(PCIE_MSI_SET_NUM - 1, 0)
+ 
+-#define PCIE_PIPE4_PIE8_REG		0x338
+-#define PCIE_K_FINETUNE_MAX		GENMASK(5, 0)
+-#define PCIE_K_FINETUNE_ERR		GENMASK(7, 6)
+-#define PCIE_K_PRESET_TO_USE		GENMASK(18, 8)
+-#define PCIE_K_PHYPARAM_QUERY		BIT(19)
+-#define PCIE_K_QUERY_TIMEOUT		BIT(20)
+-#define PCIE_K_PRESET_TO_USE_16G	GENMASK(31, 21)
++#define PCIE_LOW_POWER_CTRL_REG		0x194
++#define PCIE_DIS_LOWPWR_MASK		GENMASK(3, 0)
++#define PCIE_DIS_L0S_MASK		BIT(0)
++#define PCIE_DIS_L1_MASK		BIT(1)
++#define PCIE_DIS_L11_MASK		BIT(2)
++#define PCIE_DIS_L12_MASK		BIT(3)
++#define PCIE_FORCE_DIS_LOWPWR		GENMASK(11, 8)
++#define PCIE_FORCE_DIS_L0S		BIT(8)
++#define PCIE_FORCE_DIS_L1		BIT(9)
++#define PCIE_FORCE_DIS_L11		BIT(10)
++#define PCIE_FORCE_DIS_L12		BIT(11)
++
++#define PCIE_ICMD_PM_REG		0x198
++#define PCIE_TURN_OFF_LINK		BIT(4)
++
++#define PCIE_AXI_IF_CTRL		0x1a8
++#define PCIE_AXI_TAG_EN			BIT(1)
+ 
+ #define PCIE_MSI_SET_BASE_REG		0xc00
+ #define PCIE_MSI_SET_OFFSET		0x10
+@@ -94,12 +139,6 @@
+ #define PCIE_MSI_SET_ADDR_HI_BASE	0xc80
+ #define PCIE_MSI_SET_ADDR_HI_OFFSET	0x04
+ 
+-#define PCIE_ICMD_PM_REG		0x198
+-#define PCIE_TURN_OFF_LINK		BIT(4)
+-
+-#define PCIE_MISC_CTRL_REG		0x348
+-#define PCIE_DISABLE_DVFSRC_VLT_REQ	BIT(1)
+-
+ #define PCIE_TRANS_TABLE_BASE_REG	0x800
+ #define PCIE_ATR_SRC_ADDR_MSB_OFFSET	0x4
+ #define PCIE_ATR_TRSL_ADDR_LSB_OFFSET	0x8
+@@ -108,34 +147,22 @@
+ #define PCIE_ATR_TLB_SET_OFFSET		0x20
+ 
+ #define PCIE_MAX_TRANS_TABLES		8
+-#define PCIE_ATR_EN			BIT(0)
+-#define PCIE_ATR_SIZE(size) \
+-	(((((size) - 1) << 1) & GENMASK(6, 1)) | PCIE_ATR_EN)
+-#define PCIE_ATR_ID(id)			((id) & GENMASK(3, 0))
+-#define PCIE_ATR_TYPE_MEM		PCIE_ATR_ID(0)
+-#define PCIE_ATR_TYPE_IO		PCIE_ATR_ID(1)
+-#define PCIE_ATR_TLP_TYPE(type)		(((type) << 16) & GENMASK(18, 16))
+-#define PCIE_ATR_TLP_TYPE_MEM		PCIE_ATR_TLP_TYPE(0)
+-#define PCIE_ATR_TLP_TYPE_IO		PCIE_ATR_TLP_TYPE(2)
+-
+-#define MAX_NUM_PHY_RESETS		3
+-
+-/* Time in ms needed to complete PCIe reset on EN7581 SoC */
+-#define PCIE_EN7581_RESET_TIME_MS	100
+-
+-struct mtk_gen3_pcie;
+-
+-/**
+- * struct mtk_gen3_pcie_pdata - differentiate between host generations
+- * @power_up: pcie power_up callback
+- * @phy_resets: phy reset lines SoC data.
+- */
+-struct mtk_gen3_pcie_pdata {
+-	int (*power_up)(struct mtk_gen3_pcie *pcie);
+-	struct {
+-		const char *id[MAX_NUM_PHY_RESETS];
+-		int num_resets;
+-	} phy_resets;
++#define ATR_SIZE(size)			(((size) << 1) & GENMASK(6, 1))
++#define ATR_ID(id)			(id & GENMASK(3, 0))
++#define ATR_PARAM(param)		(((param) << 16) & GENMASK(27, 16))
++
++/* PCIe configuration registers */
++#define PCIE_CONF_EXP_LNKCTL2_REG       0x10B0
++
++#define CHIP_VER_E1	0x00
++#define CHIP_VER_E2	0x01
++
++struct tag_chipid {
++	u32 size;
++	u32 hw_code;
++	u32 hw_subcode;
++	u32 hw_ver;
++	u32 sw_ver;
+ };
+ 
+ /**
+@@ -151,35 +178,39 @@
+ };
+ 
+ /**
+- * struct mtk_gen3_pcie - PCIe port information
+- * @dev: pointer to PCIe device
++ * struct mtk_pcie_port - PCIe port information
++ * @dev: PCIe device
+  * @base: IO mapped register base
+- * @reg_base: physical register base
+- * @mac_reset: MAC reset control
+- * @phy_resets: PHY reset controllers
++ * @reg_base: Physical register base
++ * @mac_reset: mac reset control
++ * @phy_reset: phy reset control
+  * @phy: PHY controller block
+  * @clks: PCIe clocks
+  * @num_clks: PCIe clocks count for this port
++ * @is_suspended: device suspend state
+  * @irq: PCIe controller interrupt number
+- * @saved_irq_state: IRQ enable state saved at suspend time
+- * @irq_lock: lock protecting IRQ register access
+  * @intx_domain: legacy INTx IRQ domain
+  * @msi_domain: MSI IRQ domain
+- * @msi_bottom_domain: MSI IRQ bottom domain
+- * @msi_sets: MSI sets information
++ * @msi_top_domain: MSI IRQ top domain
++ * @msi_info: MSI sets information
+  * @lock: lock protecting IRQ bit map
+  * @msi_irq_in_use: bit map for assigned MSI IRQ
+- * @soc: pointer to SoC-dependent operations
+  */
+-struct mtk_gen3_pcie {
++struct mtk_pcie_port {
+ 	struct device *dev;
+ 	void __iomem *base;
+ 	phys_addr_t reg_base;
+ 	struct reset_control *mac_reset;
+-	struct reset_control_bulk_data phy_resets[MAX_NUM_PHY_RESETS];
++	struct reset_control *phy_reset;
+ 	struct phy *phy;
+-	struct clk_bulk_data *clks;
++	struct clk **clks;
+ 	int num_clks;
++	int port_num;
++	unsigned int busnr;
++	int max_link_speed;
++	enum pci_bus_speed link_speed;
++	bool is_suspended;
++	u32 sw_ver;
+ 
+ 	int irq;
+ 	u32 saved_irq_state;
+@@ -190,278 +221,314 @@
+ 	struct mtk_msi_set msi_sets[PCIE_MSI_SET_NUM];
+ 	struct mutex lock;
+ 	DECLARE_BITMAP(msi_irq_in_use, PCIE_MSI_IRQS_NUM);
+-
+-	const struct mtk_gen3_pcie_pdata *soc;
+ };
+ 
+-/* LTSSM state in PCIE_LTSSM_STATUS_REG bit[28:24] */
+-static const char *const ltssm_str[] = {
+-	"detect.quiet",			/* 0x00 */
+-	"detect.active",		/* 0x01 */
+-	"polling.active",		/* 0x02 */
+-	"polling.compliance",		/* 0x03 */
+-	"polling.configuration",	/* 0x04 */
+-	"config.linkwidthstart",	/* 0x05 */
+-	"config.linkwidthaccept",	/* 0x06 */
+-	"config.lanenumwait",		/* 0x07 */
+-	"config.lanenumaccept",		/* 0x08 */
+-	"config.complete",		/* 0x09 */
+-	"config.idle",			/* 0x0A */
+-	"recovery.receiverlock",	/* 0x0B */
+-	"recovery.equalization",	/* 0x0C */
+-	"recovery.speed",		/* 0x0D */
+-	"recovery.receiverconfig",	/* 0x0E */
+-	"recovery.idle",		/* 0x0F */
+-	"L0",				/* 0x10 */
+-	"L0s",				/* 0x11 */
+-	"L1.entry",			/* 0x12 */
+-	"L1.idle",			/* 0x13 */
+-	"L2.idle",			/* 0x14 */
+-	"L2.transmitwake",		/* 0x15 */
+-	"disable",			/* 0x16 */
+-	"loopback.entry",		/* 0x17 */
+-	"loopback.active",		/* 0x18 */
+-	"loopback.exit",		/* 0x19 */
+-	"hotreset",			/* 0x1A */
+-};
+ 
+-/**
+- * mtk_pcie_config_tlp_header() - Configure a configuration TLP header
+- * @bus: PCI bus to query
+- * @devfn: device/function number
+- * @where: offset in config space
+- * @size: data size in TLP header
+- *
+- * Set byte enable field and device information in configuration TLP header.
+- */
+-static void mtk_pcie_config_tlp_header(struct pci_bus *bus, unsigned int devfn,
+-					int where, int size)
++static int mtk_pcie_config_read(struct pci_bus *bus, unsigned int devfn,
++				    int where, int size, u32 *val)
+ {
+-	struct mtk_gen3_pcie *pcie = bus->sysdata;
++	struct mtk_pcie_port *port = bus->sysdata;
+ 	int bytes;
+-	u32 val;
+ 
+-	bytes = (GENMASK(size - 1, 0) & 0xf) << (where & 0x3);
++	bytes = ((1 << size) - 1) << (where & 0x3);
++	writel(PCIE_CFG_HEADER_FORCE_BE(devfn, bus->number, bytes),
++	       port->base + PCIE_CFGNUM_REG);
+ 
+-	val = PCIE_CFG_FORCE_BYTE_EN | PCIE_CFG_BYTE_EN(bytes) |
+-	      PCIE_CFG_HEADER(bus->number, devfn);
++	*val = readl(port->base + PCIE_CFG_OFFSET_ADDR + (where & ~0x3));
+ 
+-	writel_relaxed(val, pcie->base + PCIE_CFGNUM_REG);
+-}
+-
+-static void __iomem *mtk_pcie_map_bus(struct pci_bus *bus, unsigned int devfn,
+-				      int where)
+-{
+-	struct mtk_gen3_pcie *pcie = bus->sysdata;
+-
+-	return pcie->base + PCIE_CFG_OFFSET_ADDR + where;
+-}
+-
+-static int mtk_pcie_config_read(struct pci_bus *bus, unsigned int devfn,
+-				int where, int size, u32 *val)
+-{
+-	mtk_pcie_config_tlp_header(bus, devfn, where, size);
++	if (size <= 2)
++		*val = (*val >> (8 * (where & 0x3))) & ((1 << (size * 8)) - 1);
+ 
+-	return pci_generic_config_read32(bus, devfn, where, size, val);
++	return PCIBIOS_SUCCESSFUL;
+ }
+ 
+ static int mtk_pcie_config_write(struct pci_bus *bus, unsigned int devfn,
+-				 int where, int size, u32 val)
++				     int where, int size, u32 val)
+ {
+-	mtk_pcie_config_tlp_header(bus, devfn, where, size);
++	struct mtk_pcie_port *port = bus->sysdata;
++	int bytes;
++
++	bytes = ((1 << size) - 1) << (where & 0x3);
++	writel(PCIE_CFG_HEADER_FORCE_BE(devfn, bus->number, bytes),
++	       port->base + PCIE_CFGNUM_REG);
+ 
+ 	if (size <= 2)
+-		val <<= (where & 0x3) * 8;
++		val = (val & ((1 << (size * 8)) - 1)) << ((where & 0x3) * 8);
+ 
+-	return pci_generic_config_write32(bus, devfn, where, 4, val);
++	writel(val, port->base + PCIE_CFG_OFFSET_ADDR + (where & ~0x3));
++
++	return PCIBIOS_SUCCESSFUL;
+ }
+ 
+ static struct pci_ops mtk_pcie_ops = {
+-	.map_bus = mtk_pcie_map_bus,
+ 	.read  = mtk_pcie_config_read,
+ 	.write = mtk_pcie_config_write,
+ };
+ 
+-static int mtk_pcie_set_trans_table(struct mtk_gen3_pcie *pcie,
++static void mtk_pcie_set_trans_window(void __iomem *reg,
++				      resource_size_t cpu_addr,
++				      resource_size_t pci_addr, size_t size)
++{
++	writel(lower_32_bits(cpu_addr) | ATR_SIZE(fls(size) - 1) | 1, reg);
++	writel(upper_32_bits(cpu_addr), reg + PCIE_ATR_SRC_ADDR_MSB_OFFSET);
++	writel(lower_32_bits(pci_addr), reg + PCIE_ATR_TRSL_ADDR_LSB_OFFSET);
++	writel(upper_32_bits(pci_addr), reg + PCIE_ATR_TRSL_ADDR_MSB_OFFSET);
++	writel(ATR_ID(0) | ATR_PARAM(0), reg + PCIE_ATR_TRSL_PARAM_OFFSET);
++}
++
++static int mtk_pcie_set_trans_table(void __iomem *reg,
+ 				    resource_size_t cpu_addr,
+-				    resource_size_t pci_addr,
+-				    resource_size_t size,
+-				    unsigned long type, int *num)
+-{
+-	resource_size_t remaining = size;
+-	resource_size_t table_size;
+-	resource_size_t addr_align;
+-	const char *range_type;
+-	void __iomem *table;
+-	u32 val;
++				    resource_size_t pci_addr, size_t size,
++				    unsigned int num)
++{
++	void __iomem *table_base;
+ 
+-	while (remaining && (*num < PCIE_MAX_TRANS_TABLES)) {
+-		/* Table size needs to be a power of 2 */
+-		table_size = BIT(fls(remaining) - 1);
+-
+-		if (cpu_addr > 0) {
+-			addr_align = BIT(ffs(cpu_addr) - 1);
+-			table_size = min(table_size, addr_align);
+-		}
++	if (num > PCIE_MAX_TRANS_TABLES)
++		return -ENODEV;
+ 
+-		/* Minimum size of translate table is 4KiB */
+-		if (table_size < 0x1000) {
+-			dev_err(pcie->dev, "illegal table size %#llx\n",
+-				(unsigned long long)table_size);
+-			return -EINVAL;
+-		}
++	table_base = reg + num * PCIE_ATR_TLB_SET_OFFSET;
++	mtk_pcie_set_trans_window(table_base, cpu_addr, pci_addr, size);
++
++	return 0;
++}
++
++static void mtk_pcie_pre_init_mt6890(struct mtk_pcie_port *port)
++{
++	u32 val = 0;
++	void __iomem *phy_mode;
++
++	phy_mode = ioremap(0x10005000, 0x1000);
++
++	/* Set phy mode to RC for port 0 */
++	val = readl(phy_mode + 0x600);
++	val |= 1 << 14;
++	writel(val, phy_mode + 0x600);
++
++	iounmap(phy_mode);
++
++	/* enable low power */
++	val = readl(port->base + PCIE_LOW_POWER_CTRL_REG);
++	val |= PCIE_DIS_LOWPWR_MASK;
++	val &= ~PCIE_FORCE_DIS_LOWPWR;
++	writel(val, port->base + PCIE_LOW_POWER_CTRL_REG);
++}
++
++static unsigned long mtk_pcie_vcore_smc(unsigned long id,
++			 unsigned long arg0, unsigned long arg1)
++{
++	struct arm_smccc_res res;
++
++	arm_smccc_smc(id, arg0, arg1, 0, 0, 0, 0, 0, &res);
++	return res.a0;
++}
+ 
+-		table = pcie->base + PCIE_TRANS_TABLE_BASE_REG + *num * PCIE_ATR_TLB_SET_OFFSET;
+-		writel_relaxed(lower_32_bits(cpu_addr) | PCIE_ATR_SIZE(fls(table_size) - 1), table);
+-		writel_relaxed(upper_32_bits(cpu_addr), table + PCIE_ATR_SRC_ADDR_MSB_OFFSET);
+-		writel_relaxed(lower_32_bits(pci_addr), table + PCIE_ATR_TRSL_ADDR_LSB_OFFSET);
+-		writel_relaxed(upper_32_bits(pci_addr), table + PCIE_ATR_TRSL_ADDR_MSB_OFFSET);
+-
+-		if (type == IORESOURCE_IO) {
+-			val = PCIE_ATR_TYPE_IO | PCIE_ATR_TLP_TYPE_IO;
+-			range_type = "IO";
++static unsigned long mtk_pcie_vcore_550_millivolt(int port_num)
++{
++	return mtk_pcie_vcore_smc(MTK_SIP_PCIE_CONTROL,
++			port_num, PCIE_VCORE_550_MILLIVOLT);
++}
++
++static unsigned long mtk_pcie_vcore_600_millivolt(int port_num)
++{
++	return mtk_pcie_vcore_smc(MTK_SIP_PCIE_CONTROL,
++			port_num, PCIE_VCORE_600_MILLIVOLT);
++}
++
++static int mtk_pcie_set_link_speed(struct mtk_pcie_port *port)
++{
++	u32 val;
++	int err;
++
++	if ((port->max_link_speed < 1) || (port->port_num < 0))
++		return -EINVAL;
++
++	val = readl(port->base + PCIE_BASE_CONF_REG);
++	val = (val & PCIE_SUPPORT_SPEED_MASK) >> PCIE_SUPPORT_SPEED_SHIFT;
++	if (val & (1 << (port->max_link_speed - 1))) {
++		val = readl(port->base + PCIE_SETTING_REG);
++		val &= ~PCIE_GEN_SUPPORT_MASK;
++
++		if (port->max_link_speed > 1)
++			val |= PCIE_GEN_SUPPORT(port->max_link_speed);
++
++		writel(val, port->base + PCIE_SETTING_REG);
++
++		/* Set target speed */
++		val = readl(port->base + PCIE_CONF_EXP_LNKCTL2_REG);
++		val &= ~PCIE_TARGET_SPEED_MASK;
++		writel(val | port->max_link_speed,
++			port->base + PCIE_CONF_EXP_LNKCTL2_REG);
++
++		/* set vcore 550mV for GEN2, set vcore 600mV for above GEN3 */
++		if (port->max_link_speed <= 2) {
++			err = mtk_pcie_vcore_550_millivolt(port->port_num);
++			if (err)
++				dev_info(port->dev, "vcore adjust 550mV fail\n");
+ 		} else {
+-			val = PCIE_ATR_TYPE_MEM | PCIE_ATR_TLP_TYPE_MEM;
+-			range_type = "MEM";
++			err = mtk_pcie_vcore_600_millivolt(port->port_num);
++			if (err)
++				dev_info(port->dev, "vcore adjust 600mV fail\n");
+ 		}
+ 
+-		writel_relaxed(val, table + PCIE_ATR_TRSL_PARAM_OFFSET);
++		return 0;
++	}
++
++	return -EINVAL;
++}
++
++static int mtk_pcie_get_chipid(struct mtk_pcie_port *port)
++{
++	struct device_node *node;
++	struct tag_chipid *chip_id;
++	int len;
+ 
+-		dev_dbg(pcie->dev, "set %s trans window[%d]: cpu_addr = %#llx, pci_addr = %#llx, size = %#llx\n",
+-			range_type, *num, (unsigned long long)cpu_addr,
+-			(unsigned long long)pci_addr, (unsigned long long)table_size);
++	node = of_find_node_by_path("/chosen");
++	if (!node)
++		node = of_find_node_by_path("/chosen@0");
+ 
+-		cpu_addr += table_size;
+-		pci_addr += table_size;
+-		remaining -= table_size;
+-		(*num)++;
++	if (node) {
++		chip_id = (struct tag_chipid *)of_get_property(node,
++							       "atag,chipid",
++							       &len);
++		if (!chip_id) {
++			pr_info("could not found atag,chipid in chosen\n");
++			return -ENODEV;
++		}
++	} else {
++		pr_info("chosen node not found in device tree\n");
++		return -ENODEV;
+ 	}
+ 
+-	if (remaining)
+-		dev_warn(pcie->dev, "not enough translate table for addr: %#llx, limited to [%d]\n",
+-			 (unsigned long long)cpu_addr, PCIE_MAX_TRANS_TABLES);
++	port->sw_ver = chip_id->sw_ver;
++	dev_info(port->dev, "current sw version: %s\n",
++		 port->sw_ver == CHIP_VER_E1 ? "E1" : "E2");
+ 
+ 	return 0;
+ }
+ 
+-static void mtk_pcie_enable_msi(struct mtk_gen3_pcie *pcie)
++static void mtk_pcie_enable_msi(struct mtk_pcie_port *port)
+ {
+ 	int i;
+ 	u32 val;
+ 
+ 	for (i = 0; i < PCIE_MSI_SET_NUM; i++) {
+-		struct mtk_msi_set *msi_set = &pcie->msi_sets[i];
++		struct mtk_msi_set *msi_set = &port->msi_sets[i];
+ 
+-		msi_set->base = pcie->base + PCIE_MSI_SET_BASE_REG +
++		msi_set->base = port->base + PCIE_MSI_SET_BASE_REG +
+ 				i * PCIE_MSI_SET_OFFSET;
+-		msi_set->msg_addr = pcie->reg_base + PCIE_MSI_SET_BASE_REG +
++		msi_set->msg_addr = port->reg_base + PCIE_MSI_SET_BASE_REG +
+ 				    i * PCIE_MSI_SET_OFFSET;
+ 
+ 		/* Configure the MSI capture address */
+-		writel_relaxed(lower_32_bits(msi_set->msg_addr), msi_set->base);
+-		writel_relaxed(upper_32_bits(msi_set->msg_addr),
+-			       pcie->base + PCIE_MSI_SET_ADDR_HI_BASE +
++		writel(lower_32_bits(msi_set->msg_addr), msi_set->base);
++		writel(upper_32_bits(msi_set->msg_addr),
++			       port->base + PCIE_MSI_SET_ADDR_HI_BASE +
+ 			       i * PCIE_MSI_SET_ADDR_HI_OFFSET);
+ 	}
+ 
+-	val = readl_relaxed(pcie->base + PCIE_MSI_SET_ENABLE_REG);
++	val = readl(port->base + PCIE_MSI_SET_ENABLE_REG);
+ 	val |= PCIE_MSI_SET_ENABLE;
+-	writel_relaxed(val, pcie->base + PCIE_MSI_SET_ENABLE_REG);
++	writel(val, port->base + PCIE_MSI_SET_ENABLE_REG);
+ 
+-	val = readl_relaxed(pcie->base + PCIE_INT_ENABLE_REG);
++	val = readl(port->base + PCIE_INT_ENABLE_REG);
+ 	val |= PCIE_MSI_ENABLE;
+-	writel_relaxed(val, pcie->base + PCIE_INT_ENABLE_REG);
++	writel(val, port->base + PCIE_INT_ENABLE_REG);
+ }
+ 
+-static int mtk_pcie_startup_port(struct mtk_gen3_pcie *pcie)
++static int mtk_pcie_startup_port(struct mtk_pcie_port *port)
+ {
+ 	struct resource_entry *entry;
+-	struct pci_host_bridge *host = pci_host_bridge_from_priv(pcie);
+-	unsigned int table_index = 0;
+-	int err;
++	struct pci_host_bridge *host = pci_host_bridge_from_priv(port);
+ 	u32 val;
++	int err = 0;
++	unsigned int table_index = 0;
+ 
+-	/* Set as RC mode */
+-	val = readl_relaxed(pcie->base + PCIE_SETTING_REG);
++	/* high speed ethernet hook point */
++
++	/* set as RC mode */
++	val = readl(port->base + PCIE_SETTING_REG);
+ 	val |= PCIE_RC_MODE;
+-	writel_relaxed(val, pcie->base + PCIE_SETTING_REG);
++	writel(val, port->base + PCIE_SETTING_REG);
+ 
+-	/* Set class code */
+-	val = readl_relaxed(pcie->base + PCIE_PCI_IDS_1);
++	/* set class code */
++	val = readl(port->base + PCIE_PCI_IDS_1);
+ 	val &= ~GENMASK(31, 8);
+-	val |= PCI_CLASS(PCI_CLASS_BRIDGE_PCI_NORMAL);
+-	writel_relaxed(val, pcie->base + PCIE_PCI_IDS_1);
++	val |= PCI_CLASS(PCI_CLASS_BRIDGE_PCI << 8);
++	writel(val, port->base + PCIE_PCI_IDS_1);
++
++	mtk_pcie_pre_init_mt6890(port);
+ 
+-	/* Mask all INTx interrupts */
+-	val = readl_relaxed(pcie->base + PCIE_INT_ENABLE_REG);
+-	val &= ~PCIE_INTX_ENABLE;
+-	writel_relaxed(val, pcie->base + PCIE_INT_ENABLE_REG);
+-
+-	/* Disable DVFSRC voltage request */
+-	val = readl_relaxed(pcie->base + PCIE_MISC_CTRL_REG);
+-	val |= PCIE_DISABLE_DVFSRC_VLT_REQ;
+-	writel_relaxed(val, pcie->base + PCIE_MISC_CTRL_REG);
++	err = mtk_pcie_set_link_speed(port);
++	if (err)
++		dev_info(port->dev, "unsupported speed: GEN%d\n",
++			 port->max_link_speed);
+ 
+ 	/* Assert all reset signals */
+-	val = readl_relaxed(pcie->base + PCIE_RST_CTRL_REG);
++	val = readl(port->base + PCIE_RST_CTRL_REG);
+ 	val |= PCIE_MAC_RSTB | PCIE_PHY_RSTB | PCIE_BRG_RSTB | PCIE_PE_RSTB;
+-	writel_relaxed(val, pcie->base + PCIE_RST_CTRL_REG);
++	writel(val, port->base + PCIE_RST_CTRL_REG);
+ 
+-	/*
+-	 * Described in PCIe CEM specification sections 2.2 (PERST# Signal)
+-	 * and 2.2.1 (Initial Power-Up (G3 to S0)).
+-	 * The deassertion of PERST# should be delayed 100ms (TPVPERL)
+-	 * for the power and clock to become stable.
+-	 */
+-	msleep(100);
+-
+-	/* De-assert reset signals */
+-	val &= ~(PCIE_MAC_RSTB | PCIE_PHY_RSTB | PCIE_BRG_RSTB | PCIE_PE_RSTB);
+-	writel_relaxed(val, pcie->base + PCIE_RST_CTRL_REG);
++	/* De-assert reset signals*/
++	val &= ~(PCIE_MAC_RSTB | PCIE_PHY_RSTB | PCIE_BRG_RSTB);
++	writel(val, port->base + PCIE_RST_CTRL_REG);
++
++	/* Delay 100ms to wait the reference clocks become stable */
++	usleep_range(100 * 1000, 120 * 1000);
++
++	/* De-assert pe reset*/
++	val &= ~PCIE_PE_RSTB;
++	writel(val, port->base + PCIE_RST_CTRL_REG);
+ 
+ 	/* Check if the link is up or not */
+-	err = readl_poll_timeout(pcie->base + PCIE_LINK_STATUS_REG, val,
++	err = readl_poll_timeout(port->base + PCIE_LINK_STATUS_REG, val,
+ 				 !!(val & PCIE_PORT_LINKUP), 20,
+-				 PCI_PM_D3COLD_WAIT * USEC_PER_MSEC);
++				 50 * USEC_PER_MSEC);
+ 	if (err) {
+-		const char *ltssm_state;
+-		int ltssm_index;
+-
+-		val = readl_relaxed(pcie->base + PCIE_LTSSM_STATUS_REG);
+-		ltssm_index = PCIE_LTSSM_STATE(val);
+-		ltssm_state = ltssm_index >= ARRAY_SIZE(ltssm_str) ?
+-			      "Unknown state" : ltssm_str[ltssm_index];
+-		dev_err(pcie->dev,
+-			"PCIe link down, current LTSSM state: %s (%#x)\n",
+-			ltssm_state, val);
++		val = readl(port->base + PCIE_LTSSM_STATUS_REG);
++		dev_err(port->dev, "PCIe link down, ltssm reg val: %#x\n", val);
+ 		return err;
+ 	}
+ 
+-	mtk_pcie_enable_msi(pcie);
++	mtk_pcie_enable_msi(port);
+ 
+ 	/* Set PCIe translation windows */
+ 	resource_list_for_each_entry(entry, &host->windows) {
+-		struct resource *res = entry->res;
+-		unsigned long type = resource_type(res);
++		unsigned long type = resource_type(entry->res);
++		struct resource *res = NULL;
+ 		resource_size_t cpu_addr;
+ 		resource_size_t pci_addr;
+-		resource_size_t size;
+ 
+-		if (type == IORESOURCE_IO)
+-			cpu_addr = pci_pio_to_address(res->start);
+-		else if (type == IORESOURCE_MEM)
+-			cpu_addr = res->start;
+-		else
++		if (!(type & (IORESOURCE_MEM | IORESOURCE_IO)))
+ 			continue;
+ 
++		res = entry->res;
++		cpu_addr = res->start;
+ 		pci_addr = res->start - entry->offset;
+-		size = resource_size(res);
+-		err = mtk_pcie_set_trans_table(pcie, cpu_addr, pci_addr, size,
+-					       type, &table_index);
+-		if (err)
+-			return err;
++		mtk_pcie_set_trans_table(port->base + PCIE_TRANS_TABLE_BASE_REG,
++					 cpu_addr, pci_addr, resource_size(res),
++					 table_index);
++
++		dev_dbg(port->dev, "Set %s trans window[%d]: cpu_addr = %#llx, pci_addr = %#llx, size = %#llx\n",
++			(!!(type & IORESOURCE_MEM) ? "MEM" : "IO"), table_index,
++			cpu_addr, pci_addr, resource_size(res));
++		table_index++;
+ 	}
+ 
++	return err;
++}
++
++static int mtk_pcie_set_affinity(struct irq_data *data,
++				 const struct cpumask *mask, bool force)
++{
++	struct mtk_pcie_port *port = irq_data_get_irq_chip_data(data);
++	int ret;
++
++	ret = irq_set_affinity_hint(port->irq, mask);
++	if (ret)
++		return ret;
++
++	irq_data_update_effective_affinity(data, mask);
++
+ 	return 0;
+ }
+ 
+@@ -485,16 +552,15 @@
+ };
+ 
+ static struct msi_domain_info mtk_msi_domain_info = {
+-	.flags	= MSI_FLAG_USE_DEF_DOM_OPS | MSI_FLAG_USE_DEF_CHIP_OPS |
+-		  MSI_FLAG_NO_AFFINITY | MSI_FLAG_PCI_MSIX |
+-		  MSI_FLAG_MULTI_PCI_MSI,
++	.flags	= (MSI_FLAG_USE_DEF_DOM_OPS | MSI_FLAG_USE_DEF_CHIP_OPS |
++		   MSI_FLAG_PCI_MSIX | MSI_FLAG_MULTI_PCI_MSI),
+ 	.chip	= &mtk_msi_irq_chip,
+ };
+ 
+ static void mtk_compose_msi_msg(struct irq_data *data, struct msi_msg *msg)
+ {
+ 	struct mtk_msi_set *msi_set = irq_data_get_irq_chip_data(data);
+-	struct mtk_gen3_pcie *pcie = data->domain->host_data;
++	struct mtk_pcie_port *port = data->domain->host_data;
+ 	unsigned long hwirq;
+ 
+ 	hwirq =	data->hwirq % PCIE_MSI_IRQS_PER_SET;
+@@ -502,7 +568,7 @@
+ 	msg->address_hi = upper_32_bits(msi_set->msg_addr);
+ 	msg->address_lo = lower_32_bits(msi_set->msg_addr);
+ 	msg->data = hwirq;
+-	dev_dbg(pcie->dev, "msi#%#lx address_hi %#x address_lo %#x data %d\n",
++	dev_dbg(port->dev, "msi#%#lx address_hi %#x address_lo %#x data %d\n",
+ 		hwirq, msg->address_hi, msg->address_lo, msg->data);
+ }
+ 
+@@ -513,39 +579,39 @@
+ 
+ 	hwirq =	data->hwirq % PCIE_MSI_IRQS_PER_SET;
+ 
+-	writel_relaxed(BIT(hwirq), msi_set->base + PCIE_MSI_SET_STATUS_OFFSET);
++	writel(BIT(hwirq), msi_set->base + PCIE_MSI_SET_STATUS_OFFSET);
+ }
+ 
+ static void mtk_msi_bottom_irq_mask(struct irq_data *data)
+ {
+ 	struct mtk_msi_set *msi_set = irq_data_get_irq_chip_data(data);
+-	struct mtk_gen3_pcie *pcie = data->domain->host_data;
++	struct mtk_pcie_port *port = data->domain->host_data;
+ 	unsigned long hwirq, flags;
+ 	u32 val;
+ 
+ 	hwirq =	data->hwirq % PCIE_MSI_IRQS_PER_SET;
+ 
+-	raw_spin_lock_irqsave(&pcie->irq_lock, flags);
+-	val = readl_relaxed(msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
++	raw_spin_lock_irqsave(&port->irq_lock, flags);
++	val = readl(msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
+ 	val &= ~BIT(hwirq);
+-	writel_relaxed(val, msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
+-	raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
++	writel(val, msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
++	raw_spin_unlock_irqrestore(&port->irq_lock, flags);
+ }
+ 
+ static void mtk_msi_bottom_irq_unmask(struct irq_data *data)
+ {
+ 	struct mtk_msi_set *msi_set = irq_data_get_irq_chip_data(data);
+-	struct mtk_gen3_pcie *pcie = data->domain->host_data;
++	struct mtk_pcie_port *port = data->domain->host_data;
+ 	unsigned long hwirq, flags;
+ 	u32 val;
+ 
+ 	hwirq =	data->hwirq % PCIE_MSI_IRQS_PER_SET;
+ 
+-	raw_spin_lock_irqsave(&pcie->irq_lock, flags);
+-	val = readl_relaxed(msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
++	raw_spin_lock_irqsave(&port->irq_lock, flags);
++	val = readl(msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
+ 	val |= BIT(hwirq);
+-	writel_relaxed(val, msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
+-	raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
++	writel(val, msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
++	raw_spin_unlock_irqrestore(&port->irq_lock, flags);
+ }
+ 
+ static struct irq_chip mtk_msi_bottom_irq_chip = {
+@@ -553,6 +619,7 @@
+ 	.irq_mask		= mtk_msi_bottom_irq_mask,
+ 	.irq_unmask		= mtk_msi_bottom_irq_unmask,
+ 	.irq_compose_msi_msg	= mtk_compose_msi_msg,
++	.irq_set_affinity	= mtk_pcie_set_affinity,
+ 	.name			= "MSI",
+ };
+ 
+@@ -560,22 +627,22 @@
+ 				       unsigned int virq, unsigned int nr_irqs,
+ 				       void *arg)
+ {
+-	struct mtk_gen3_pcie *pcie = domain->host_data;
++	struct mtk_pcie_port *port = domain->host_data;
+ 	struct mtk_msi_set *msi_set;
+ 	int i, hwirq, set_idx;
+ 
+-	mutex_lock(&pcie->lock);
++	mutex_lock(&port->lock);
+ 
+-	hwirq = bitmap_find_free_region(pcie->msi_irq_in_use, PCIE_MSI_IRQS_NUM,
++	hwirq = bitmap_find_free_region(port->msi_irq_in_use, PCIE_MSI_IRQS_NUM,
+ 					order_base_2(nr_irqs));
+ 
+-	mutex_unlock(&pcie->lock);
++	mutex_unlock(&port->lock);
+ 
+ 	if (hwirq < 0)
+ 		return -ENOSPC;
+ 
+ 	set_idx = hwirq / PCIE_MSI_IRQS_PER_SET;
+-	msi_set = &pcie->msi_sets[set_idx];
++	msi_set = &port->msi_sets[set_idx];
+ 
+ 	for (i = 0; i < nr_irqs; i++)
+ 		irq_domain_set_info(domain, virq + i, hwirq + i,
+@@ -588,15 +655,15 @@
+ static void mtk_msi_bottom_domain_free(struct irq_domain *domain,
+ 				       unsigned int virq, unsigned int nr_irqs)
+ {
+-	struct mtk_gen3_pcie *pcie = domain->host_data;
++	struct mtk_pcie_port *port = domain->host_data;
+ 	struct irq_data *data = irq_domain_get_irq_data(domain, virq);
+ 
+-	mutex_lock(&pcie->lock);
++	mutex_lock(&port->lock);
+ 
+-	bitmap_release_region(pcie->msi_irq_in_use, data->hwirq,
++	bitmap_release_region(port->msi_irq_in_use, data->hwirq,
+ 			      order_base_2(nr_irqs));
+ 
+-	mutex_unlock(&pcie->lock);
++	mutex_unlock(&port->lock);
+ 
+ 	irq_domain_free_irqs_common(domain, virq, nr_irqs);
+ }
+@@ -608,60 +675,53 @@
+ 
+ static void mtk_intx_mask(struct irq_data *data)
+ {
+-	struct mtk_gen3_pcie *pcie = irq_data_get_irq_chip_data(data);
+-	unsigned long flags;
++	struct mtk_pcie_port *port = irq_data_get_irq_chip_data(data);
+ 	u32 val;
+ 
+-	raw_spin_lock_irqsave(&pcie->irq_lock, flags);
+-	val = readl_relaxed(pcie->base + PCIE_INT_ENABLE_REG);
+-	val &= ~BIT(data->hwirq + PCIE_INTX_SHIFT);
+-	writel_relaxed(val, pcie->base + PCIE_INT_ENABLE_REG);
+-	raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
++	val = readl(port->base + PCIE_INT_ENABLE_REG);
++	val &= ~(1 << (data->hwirq + PCIE_INTX_SHIFT));
++	writel(val, port->base + PCIE_INT_ENABLE_REG);
+ }
+ 
+ static void mtk_intx_unmask(struct irq_data *data)
+ {
+-	struct mtk_gen3_pcie *pcie = irq_data_get_irq_chip_data(data);
+-	unsigned long flags;
++	struct mtk_pcie_port *port = irq_data_get_irq_chip_data(data);
+ 	u32 val;
+ 
+-	raw_spin_lock_irqsave(&pcie->irq_lock, flags);
+-	val = readl_relaxed(pcie->base + PCIE_INT_ENABLE_REG);
+-	val |= BIT(data->hwirq + PCIE_INTX_SHIFT);
+-	writel_relaxed(val, pcie->base + PCIE_INT_ENABLE_REG);
+-	raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
++	val = readl(port->base + PCIE_INT_ENABLE_REG);
++	val |= 1 << (data->hwirq + PCIE_INTX_SHIFT);
++	writel(val, port->base + PCIE_INT_ENABLE_REG);
+ }
+ 
+-/**
+- * mtk_intx_eoi() - Clear INTx IRQ status at the end of interrupt
+- * @data: pointer to chip specific data
+- *
+- * As an emulated level IRQ, its interrupt status will remain
+- * until the corresponding de-assert message is received; hence that
+- * the status can only be cleared when the interrupt has been serviced.
+- */
+ static void mtk_intx_eoi(struct irq_data *data)
+ {
+-	struct mtk_gen3_pcie *pcie = irq_data_get_irq_chip_data(data);
++	struct mtk_pcie_port *port = irq_data_get_irq_chip_data(data);
+ 	unsigned long hwirq;
+ 
++	/**
++	 * As an emulated level irq, its interrupt status will be remained
++	 * until receive the corresponding message of de-assert, hence that
++	 * the status can only be cleared when the interrupt has been serviced.
++	 */
+ 	hwirq = data->hwirq + PCIE_INTX_SHIFT;
+-	writel_relaxed(BIT(hwirq), pcie->base + PCIE_INT_STATUS_REG);
++	writel(1 << hwirq, port->base + PCIE_INT_STATUS_REG);
+ }
+ 
+ static struct irq_chip mtk_intx_irq_chip = {
+ 	.irq_mask		= mtk_intx_mask,
+ 	.irq_unmask		= mtk_intx_unmask,
+ 	.irq_eoi		= mtk_intx_eoi,
+-	.name			= "INTx",
++	.irq_set_affinity	= mtk_pcie_set_affinity,
++	.name			= "PCIe",
+ };
+ 
+ static int mtk_pcie_intx_map(struct irq_domain *domain, unsigned int irq,
+ 			     irq_hw_number_t hwirq)
+ {
+-	irq_set_chip_data(irq, domain->host_data);
+ 	irq_set_chip_and_handler_name(irq, &mtk_intx_irq_chip,
+ 				      handle_fasteoi_irq, "INTx");
++	irq_set_chip_data(irq, domain->host_data);
++
+ 	return 0;
+ }
+ 
+@@ -669,87 +729,87 @@
+ 	.map = mtk_pcie_intx_map,
+ };
+ 
+-static int mtk_pcie_init_irq_domains(struct mtk_gen3_pcie *pcie)
++static int mtk_pcie_init_irq_domains(struct mtk_pcie_port *port,
++				     struct device_node *node)
+ {
+-	struct device *dev = pcie->dev;
+-	struct device_node *intc_node, *node = dev->of_node;
++	struct device *dev = port->dev;
++	struct device_node *intc_node;
++	struct fwnode_handle *fwnode = of_node_to_fwnode(node);
+ 	int ret;
+ 
+-	raw_spin_lock_init(&pcie->irq_lock);
++	raw_spin_lock_init(&port->irq_lock);
+ 
+ 	/* Setup INTx */
+-	intc_node = of_get_child_by_name(node, "interrupt-controller");
++	intc_node = of_get_child_by_name(node, "legacy-interrupt-controller");
+ 	if (!intc_node) {
+-		dev_err(dev, "missing interrupt-controller node\n");
++		dev_notice(dev, "Missing PCIe Intc node\n");
+ 		return -ENODEV;
+ 	}
+ 
+-	pcie->intx_domain = irq_domain_add_linear(intc_node, PCI_NUM_INTX,
+-						  &intx_domain_ops, pcie);
+-	if (!pcie->intx_domain) {
+-		dev_err(dev, "failed to create INTx IRQ domain\n");
+-		ret = -ENODEV;
+-		goto out_put_node;
++	port->intx_domain = irq_domain_add_linear(intc_node, PCI_NUM_INTX,
++						  &intx_domain_ops, port);
++	if (!port->intx_domain) {
++		dev_notice(dev, "failed to get INTx IRQ domain\n");
++		return -ENODEV;
+ 	}
+ 
+ 	/* Setup MSI */
+-	mutex_init(&pcie->lock);
++	mutex_init(&port->lock);
+ 
+-	pcie->msi_bottom_domain = irq_domain_create_linear(dev_fwnode(dev), PCIE_MSI_IRQS_NUM,
+-							   &mtk_msi_bottom_domain_ops, pcie);
+-	if (!pcie->msi_bottom_domain) {
++	port->msi_bottom_domain = irq_domain_add_linear(node, PCIE_MSI_IRQS_NUM,
++				  &mtk_msi_bottom_domain_ops, port);
++	if (!port->msi_bottom_domain) {
+ 		dev_err(dev, "failed to create MSI bottom domain\n");
+ 		ret = -ENODEV;
+ 		goto err_msi_bottom_domain;
+ 	}
+ 
+-	pcie->msi_domain = pci_msi_create_irq_domain(dev->fwnode,
++	port->msi_domain = pci_msi_create_irq_domain(fwnode,
+ 						     &mtk_msi_domain_info,
+-						     pcie->msi_bottom_domain);
+-	if (!pcie->msi_domain) {
++						     port->msi_bottom_domain);
++	if (!port->msi_domain) {
+ 		dev_err(dev, "failed to create MSI domain\n");
+ 		ret = -ENODEV;
+ 		goto err_msi_domain;
+ 	}
+ 
+-	of_node_put(intc_node);
+ 	return 0;
+ 
+ err_msi_domain:
+-	irq_domain_remove(pcie->msi_bottom_domain);
++	irq_domain_remove(port->msi_bottom_domain);
+ err_msi_bottom_domain:
+-	irq_domain_remove(pcie->intx_domain);
+-out_put_node:
+-	of_node_put(intc_node);
++	irq_domain_remove(port->intx_domain);
++
+ 	return ret;
+ }
+ 
+-static void mtk_pcie_irq_teardown(struct mtk_gen3_pcie *pcie)
++static void mtk_pcie_irq_teardown(struct mtk_pcie_port *port)
+ {
+-	irq_set_chained_handler_and_data(pcie->irq, NULL, NULL);
++	irq_set_chained_handler_and_data(port->irq, NULL, NULL);
+ 
+-	if (pcie->intx_domain)
+-		irq_domain_remove(pcie->intx_domain);
++	if (port->intx_domain)
++		irq_domain_remove(port->intx_domain);
+ 
+-	if (pcie->msi_domain)
+-		irq_domain_remove(pcie->msi_domain);
++	if (port->msi_domain)
++		irq_domain_remove(port->msi_domain);
+ 
+-	if (pcie->msi_bottom_domain)
+-		irq_domain_remove(pcie->msi_bottom_domain);
++	if (port->msi_bottom_domain)
++		irq_domain_remove(port->msi_bottom_domain);
+ 
+-	irq_dispose_mapping(pcie->irq);
++	irq_dispose_mapping(port->irq);
+ }
+ 
+-static void mtk_pcie_msi_handler(struct mtk_gen3_pcie *pcie, int set_idx)
++static void mtk_pcie_msi_handler(struct mtk_pcie_port *port, int set_idx)
+ {
+-	struct mtk_msi_set *msi_set = &pcie->msi_sets[set_idx];
++	struct mtk_msi_set *msi_set = &port->msi_sets[set_idx];
+ 	unsigned long msi_enable, msi_status;
++	unsigned int virq;
+ 	irq_hw_number_t bit, hwirq;
+ 
+-	msi_enable = readl_relaxed(msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
++	msi_enable = readl(msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
+ 
+ 	do {
+-		msi_status = readl_relaxed(msi_set->base +
++		msi_status = readl(msi_set->base +
+ 					   PCIE_MSI_SET_STATUS_OFFSET);
+ 		msi_status &= msi_enable;
+ 		if (!msi_status)
+@@ -757,482 +817,604 @@
+ 
+ 		for_each_set_bit(bit, &msi_status, PCIE_MSI_IRQS_PER_SET) {
+ 			hwirq = bit + set_idx * PCIE_MSI_IRQS_PER_SET;
+-			generic_handle_domain_irq(pcie->msi_bottom_domain, hwirq);
++			virq = irq_find_mapping(port->msi_bottom_domain, hwirq);
++			generic_handle_irq(virq);
+ 		}
+ 	} while (true);
+ }
+ 
+ static void mtk_pcie_irq_handler(struct irq_desc *desc)
+ {
+-	struct mtk_gen3_pcie *pcie = irq_desc_get_handler_data(desc);
++	struct mtk_pcie_port *port = irq_desc_get_handler_data(desc);
+ 	struct irq_chip *irqchip = irq_desc_get_chip(desc);
+ 	unsigned long status;
++	unsigned int virq;
+ 	irq_hw_number_t irq_bit = PCIE_INTX_SHIFT;
+ 
+ 	chained_irq_enter(irqchip, desc);
+ 
+-	status = readl_relaxed(pcie->base + PCIE_INT_STATUS_REG);
++	status = readl(port->base + PCIE_INT_STATUS_REG);
+ 	for_each_set_bit_from(irq_bit, &status, PCI_NUM_INTX +
+-			      PCIE_INTX_SHIFT)
+-		generic_handle_domain_irq(pcie->intx_domain,
+-					  irq_bit - PCIE_INTX_SHIFT);
++			      PCIE_INTX_SHIFT) {
++		virq = irq_find_mapping(port->intx_domain,
++					irq_bit - PCIE_INTX_SHIFT);
++		generic_handle_irq(virq);
++	}
+ 
+ 	irq_bit = PCIE_MSI_SHIFT;
+ 	for_each_set_bit_from(irq_bit, &status, PCIE_MSI_SET_NUM +
+ 			      PCIE_MSI_SHIFT) {
+-		mtk_pcie_msi_handler(pcie, irq_bit - PCIE_MSI_SHIFT);
++		mtk_pcie_msi_handler(port, irq_bit - PCIE_MSI_SHIFT);
+ 
+-		writel_relaxed(BIT(irq_bit), pcie->base + PCIE_INT_STATUS_REG);
++		writel(BIT(irq_bit), port->base + PCIE_INT_STATUS_REG);
+ 	}
+ 
+ 	chained_irq_exit(irqchip, desc);
+ }
+ 
+-static int mtk_pcie_setup_irq(struct mtk_gen3_pcie *pcie)
++static int mtk_pcie_setup_irq(struct mtk_pcie_port *port,
++			      struct device_node *node)
+ {
+-	struct device *dev = pcie->dev;
++	struct device *dev = port->dev;
+ 	struct platform_device *pdev = to_platform_device(dev);
+ 	int err;
+ 
+-	pcie->irq = platform_get_irq(pdev, 0);
+-	if (pcie->irq < 0)
+-		return pcie->irq;
+-
+-	err = mtk_pcie_init_irq_domains(pcie);
+-	if (err)
++	err = mtk_pcie_init_irq_domains(port, node);
++	if (err) {
++		dev_err(dev, "failed to init PCIe IRQ domain\n");
+ 		return err;
++	}
+ 
+-	irq_set_chained_handler_and_data(pcie->irq, mtk_pcie_irq_handler, pcie);
++	port->irq = platform_get_irq(pdev, 0);
++	if (port->irq < 0)
++		return port->irq;
++
++	irq_set_chained_handler_and_data(port->irq, mtk_pcie_irq_handler, port);
+ 
+ 	return 0;
+ }
+ 
+-static int mtk_pcie_parse_port(struct mtk_gen3_pcie *pcie)
++static int mtk_pcie_clk_init(struct mtk_pcie_port *port)
+ {
+-	int i, ret, num_resets = pcie->soc->phy_resets.num_resets;
+-	struct device *dev = pcie->dev;
+-	struct platform_device *pdev = to_platform_device(dev);
+-	struct resource *regs;
+-
+-	regs = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pcie-mac");
+-	if (!regs)
+-		return -EINVAL;
+-	pcie->base = devm_ioremap_resource(dev, regs);
+-	if (IS_ERR(pcie->base)) {
+-		dev_err(dev, "failed to map register base\n");
+-		return PTR_ERR(pcie->base);
+-	}
+-
+-	pcie->reg_base = regs->start;
+-
+-	for (i = 0; i < num_resets; i++)
+-		pcie->phy_resets[i].id = pcie->soc->phy_resets.id[i];
++	struct device *dev = port->dev;
++	struct device_node *np = dev->of_node;
++	int i;
+ 
+-	ret = devm_reset_control_bulk_get_optional_shared(dev, num_resets, pcie->phy_resets);
+-	if (ret) {
+-		dev_err(dev, "failed to get PHY bulk reset\n");
+-		return ret;
++	port->num_clks = of_clk_get_parent_count(np);
++	if (port->num_clks == 0) {
++		dev_warn(dev, "pcie clock is not found\n");
++		return 0;
+ 	}
+ 
+-	pcie->mac_reset = devm_reset_control_get_optional_exclusive(dev, "mac");
+-	if (IS_ERR(pcie->mac_reset)) {
+-		ret = PTR_ERR(pcie->mac_reset);
+-		if (ret != -EPROBE_DEFER)
+-			dev_err(dev, "failed to get MAC reset\n");
++	port->clks = devm_kcalloc(dev, port->num_clks, sizeof(*port->clks), GFP_KERNEL);
++	if (!port->clks)
++		return -ENOMEM;
+ 
+-		return ret;
+-	}
++	for (i = 0; i < port->num_clks; i++) {
++		struct clk      *clk;
++		int             ret;
++
++		clk = of_clk_get(np, i);
++		if (IS_ERR(clk)) {
++			while (--i >= 0) {
++				clk_disable_unprepare(port->clks[i]);
++				clk_put(port->clks[i]);
++			}
++			return PTR_ERR(clk);
++		}
+ 
+-	pcie->phy = devm_phy_optional_get(dev, "pcie-phy");
+-	if (IS_ERR(pcie->phy)) {
+-		ret = PTR_ERR(pcie->phy);
+-		if (ret != -EPROBE_DEFER)
+-			dev_err(dev, "failed to get PHY\n");
++		ret = clk_prepare_enable(clk);
++		if (ret < 0) {
++			while (--i >= 0) {
++				clk_disable_unprepare(port->clks[i]);
++				clk_put(port->clks[i]);
++			}
++			clk_put(clk);
+ 
+-		return ret;
+-	}
++			return ret;
++		}
+ 
+-	pcie->num_clks = devm_clk_bulk_get_all(dev, &pcie->clks);
+-	if (pcie->num_clks < 0) {
+-		dev_err(dev, "failed to get clocks\n");
+-		return pcie->num_clks;
++		port->clks[i] = clk;
+ 	}
+ 
+ 	return 0;
+ }
+ 
+-static int mtk_pcie_en7581_power_up(struct mtk_gen3_pcie *pcie)
++static int mtk_pcie_disable_clk(struct mtk_pcie_port *port)
+ {
+-	struct device *dev = pcie->dev;
+-	int err;
+-	u32 val;
+-
+-	/*
+-	 * Wait for the time needed to complete the bulk assert in
+-	 * mtk_pcie_setup for EN7581 SoC.
+-	 */
+-	mdelay(PCIE_EN7581_RESET_TIME_MS);
+-
+-	err = phy_init(pcie->phy);
+-	if (err) {
+-		dev_err(dev, "failed to initialize PHY\n");
+-		return err;
+-	}
++	int i;
+ 
+-	err = phy_power_on(pcie->phy);
+-	if (err) {
+-		dev_err(dev, "failed to power on PHY\n");
+-		goto err_phy_on;
+-	}
++	if (port->num_clks == 0)
++		return 0;
+ 
+-	err = reset_control_bulk_deassert(pcie->soc->phy_resets.num_resets, pcie->phy_resets);
+-	if (err) {
+-		dev_err(dev, "failed to deassert PHYs\n");
+-		goto err_phy_deassert;
++	for (i = 0; i < port->num_clks; i++) {
++		clk_disable_unprepare(port->clks[i]);
++		clk_put(port->clks[i]);
+ 	}
++	port->num_clks = 0;
+ 
+-	/*
+-	 * Wait for the time needed to complete the bulk de-assert above.
+-	 * This time is specific for EN7581 SoC.
+-	 */
+-	mdelay(PCIE_EN7581_RESET_TIME_MS);
++	return 0;
++}
+ 
+-	pm_runtime_enable(dev);
+-	pm_runtime_get_sync(dev);
++static int mtk_pcie_power_up(struct mtk_pcie_port *port)
++{
++	struct device *dev = port->dev;
++	int err = 0;
+ 
+-	err = clk_bulk_prepare(pcie->num_clks, pcie->clks);
+-	if (err) {
+-		dev_err(dev, "failed to prepare clock\n");
+-		goto err_clk_prepare;
+-	}
++	port->phy_reset = devm_reset_control_get_optional_exclusive(dev,
++								    "phy-rst");
++	if (IS_ERR(port->phy_reset))
++		return PTR_ERR(port->phy_reset);
+ 
+-	val = FIELD_PREP(PCIE_VAL_LN0_DOWNSTREAM, 0x47) |
+-	      FIELD_PREP(PCIE_VAL_LN1_DOWNSTREAM, 0x47) |
+-	      FIELD_PREP(PCIE_VAL_LN0_UPSTREAM, 0x41) |
+-	      FIELD_PREP(PCIE_VAL_LN1_UPSTREAM, 0x41);
+-	writel_relaxed(val, pcie->base + PCIE_EQ_PRESET_01_REG);
+-
+-	val = PCIE_K_PHYPARAM_QUERY | PCIE_K_QUERY_TIMEOUT |
+-	      FIELD_PREP(PCIE_K_PRESET_TO_USE_16G, 0x80) |
+-	      FIELD_PREP(PCIE_K_PRESET_TO_USE, 0x2) |
+-	      FIELD_PREP(PCIE_K_FINETUNE_MAX, 0xf);
+-	writel_relaxed(val, pcie->base + PCIE_PIPE4_PIE8_REG);
++	/* phy power on and enable pipe clock */
++	port->phy = devm_phy_optional_get(dev, "pcie-phy");
++	if (IS_ERR(port->phy))
++		return PTR_ERR(port->phy);
+ 
+-	err = clk_bulk_enable(pcie->num_clks, pcie->clks);
+-	if (err) {
+-		dev_err(dev, "failed to prepare clock\n");
+-		goto err_clk_enable;
+-	}
++	reset_control_deassert(port->phy_reset);
+ 
+-	return 0;
+-
+-err_clk_enable:
+-	clk_bulk_unprepare(pcie->num_clks, pcie->clks);
+-err_clk_prepare:
+-	pm_runtime_put_sync(dev);
+-	pm_runtime_disable(dev);
+-	reset_control_bulk_assert(pcie->soc->phy_resets.num_resets, pcie->phy_resets);
+-err_phy_deassert:
+-	phy_power_off(pcie->phy);
+-err_phy_on:
+-	phy_exit(pcie->phy);
+-
+-	return err;
+-}
++	if (port->phy != NULL) {
++		err = phy_init(port->phy);
++		if (err)
++			goto err_phy_init;
+ 
+-static int mtk_pcie_power_up(struct mtk_gen3_pcie *pcie)
+-{
+-	struct device *dev = pcie->dev;
+-	int err;
++		err = phy_set_mode_ext(port->phy, PHY_MODE_PCIE, PHY_MODE_PCIE_RC);
++		if (err) {
++			dev_notice(dev, "failed to set phy mode\n");
++			goto err_phy_mode;
++		}
+ 
+-	/* PHY power on and enable pipe clock */
+-	err = reset_control_bulk_deassert(pcie->soc->phy_resets.num_resets, pcie->phy_resets);
+-	if (err) {
+-		dev_err(dev, "failed to deassert PHYs\n");
+-		return err;
+-	}
++		err = phy_power_on(port->phy);
++		if (err) {
++			dev_notice(dev, "failed to power on pcie phy\n");
++			goto err_phy_on;
++		}
+ 
+-	err = phy_init(pcie->phy);
+-	if (err) {
+-		dev_err(dev, "failed to initialize PHY\n");
+-		goto err_phy_init;
++		/* Read and apply trim only after the PHY registers are powered. */
++		err = phy_calibrate(port->phy);
++		if (err)
++			goto err_mac_rst;
+ 	}
+ 
+-	err = phy_power_on(pcie->phy);
+-	if (err) {
+-		dev_err(dev, "failed to power on PHY\n");
+-		goto err_phy_on;
++	port->mac_reset = devm_reset_control_get_optional_exclusive(dev,
++								    "mac-rst");
++	if (IS_ERR(port->mac_reset)) {
++		err = PTR_ERR(port->mac_reset);
++		goto err_mac_rst;
+ 	}
+ 
+-	/* MAC power on and enable transaction layer clocks */
+-	reset_control_deassert(pcie->mac_reset);
++	reset_control_deassert(port->mac_reset);
+ 
++	/* mac power on and enable transaction layer clocks */
+ 	pm_runtime_enable(dev);
+-	pm_runtime_get_sync(dev);
++	err = pm_runtime_resume_and_get(dev);
++	if (err < 0)
++		goto err_pm;
+ 
+-	err = clk_bulk_prepare_enable(pcie->num_clks, pcie->clks);
++	err = mtk_pcie_clk_init(port);
+ 	if (err) {
+-		dev_err(dev, "failed to enable clocks\n");
++		dev_notice(dev, "clock init failed\n");
+ 		goto err_clk_init;
+ 	}
+ 
+-	return 0;
++	return err;
+ 
+ err_clk_init:
+ 	pm_runtime_put_sync(dev);
++err_pm:
+ 	pm_runtime_disable(dev);
+-	reset_control_assert(pcie->mac_reset);
+-	phy_power_off(pcie->phy);
++	reset_control_assert(port->mac_reset);
++err_mac_rst:
++	phy_power_off(port->phy);
++err_phy_mode:
+ err_phy_on:
+-	phy_exit(pcie->phy);
++	phy_exit(port->phy);
+ err_phy_init:
+-	reset_control_bulk_assert(pcie->soc->phy_resets.num_resets, pcie->phy_resets);
++	reset_control_assert(port->phy_reset);
+ 
+ 	return err;
+ }
+ 
+-static void mtk_pcie_power_down(struct mtk_gen3_pcie *pcie)
++static void mtk_pcie_power_down(struct mtk_pcie_port *port)
+ {
+-	clk_bulk_disable_unprepare(pcie->num_clks, pcie->clks);
++	phy_power_off(port->phy);
++	phy_exit(port->phy);
+ 
+-	pm_runtime_put_sync(pcie->dev);
+-	pm_runtime_disable(pcie->dev);
+-	reset_control_assert(pcie->mac_reset);
++	mtk_pcie_disable_clk(port);
+ 
+-	phy_power_off(pcie->phy);
+-	phy_exit(pcie->phy);
+-	reset_control_bulk_assert(pcie->soc->phy_resets.num_resets, pcie->phy_resets);
++	pm_runtime_put_sync(port->dev);
++	pm_runtime_disable(port->dev);
+ }
+ 
+-static int mtk_pcie_setup(struct mtk_gen3_pcie *pcie)
++
++
++static int mtk_pcie_setup(struct mtk_pcie_port *port)
+ {
++	struct device *dev = port->dev;
++	struct pci_host_bridge *host = pci_host_bridge_from_priv(port);
++	struct platform_device *pdev = to_platform_device(dev);
++	struct list_head *windows = &host->windows;
++	struct resource *regs;
+ 	int err;
+ 
+-	err = mtk_pcie_parse_port(pcie);
+-	if (err)
+-		return err;
++	/* 6.12: bridge windows + busn were parsed by devm_pci_alloc_host_bridge() */
++	{
++		struct resource_entry *win;
++
++		port->busnr = 0;
++		resource_list_for_each_entry(win, windows) {
++			if (win->res->flags & IORESOURCE_BUS) {
++				port->busnr = win->res->start;
++				break;
++			}
++		}
++	}
+ 
+-	/*
+-	 * Deassert the line in order to avoid unbalance in deassert_count
+-	 * counter since the bulk is shared.
+-	 */
+-	reset_control_bulk_deassert(pcie->soc->phy_resets.num_resets, pcie->phy_resets);
+-	/*
+-	 * The controller may have been left out of reset by the bootloader
+-	 * so make sure that we get a clean start by asserting resets here.
+-	 */
+-	reset_control_bulk_assert(pcie->soc->phy_resets.num_resets, pcie->phy_resets);
++	regs = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pcie-mac");
++	port->base = devm_ioremap_resource(dev, regs);
++	if (IS_ERR(port->base)) {
++		dev_err(dev, "failed to map register base\n");
++		return PTR_ERR(port->base);
++	}
++
++	port->reg_base = regs->start;
++
++	port->max_link_speed = of_pci_get_max_link_speed(dev->of_node);
++	if (port->max_link_speed > 0)
++		dev_info(dev, "max speed to GEN%d\n", port->max_link_speed);
++
++	port->port_num = of_get_pci_domain_nr(dev->of_node);
++	if (port->port_num >= 0)
++		dev_info(dev, "host bridge domain number %d\n", port->port_num);
+ 
+-	reset_control_assert(pcie->mac_reset);
+-	usleep_range(10, 20);
++	err = mtk_pcie_get_chipid(port);
++	if (err) {
++		dev_info(port->dev, "unknown chip version\n");
++		port->sw_ver = CHIP_VER_E1;
++	}
+ 
+ 	/* Don't touch the hardware registers before power up */
+-	err = pcie->soc->power_up(pcie);
++	err = mtk_pcie_power_up(port);
+ 	if (err)
+ 		return err;
+ 
+ 	/* Try link up */
+-	err = mtk_pcie_startup_port(pcie);
+-	if (err)
++	err = mtk_pcie_startup_port(port);
++	if (err) {
++		dev_notice(dev, "PCIe link down\n");
+ 		goto err_setup;
++	}
+ 
+-	err = mtk_pcie_setup_irq(pcie);
++	err = mtk_pcie_setup_irq(port, dev->of_node);
+ 	if (err)
+ 		goto err_setup;
+ 
+-	return 0;
++	dev_info(dev, "PCIe link up success!\n");
+ 
++	return 0;
++/*begin: modify pcie_loopback_test,by laizhenhao,2021.05.06*/
+ err_setup:
+-	mtk_pcie_power_down(pcie);
+-
++	mtk_pcie_power_down(port);
++/*end: modify pcie_loopback_test,by laizhenhao,2021.05.06*/
+ 	return err;
+ }
+ 
+ static int mtk_pcie_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+-	struct mtk_gen3_pcie *pcie;
++	struct mtk_pcie_port *port;
+ 	struct pci_host_bridge *host;
+ 	int err;
+ 
+-	host = devm_pci_alloc_host_bridge(dev, sizeof(*pcie));
++	host = devm_pci_alloc_host_bridge(dev, sizeof(*port));
+ 	if (!host)
+ 		return -ENOMEM;
+ 
+-	pcie = pci_host_bridge_priv(host);
++	port = pci_host_bridge_priv(host);
+ 
+-	pcie->dev = dev;
+-	pcie->soc = device_get_match_data(dev);
+-	platform_set_drvdata(pdev, pcie);
++	port->dev = dev;
++	platform_set_drvdata(pdev, port);
+ 
+-	err = mtk_pcie_setup(pcie);
++	err = mtk_pcie_setup(port);
+ 	if (err)
+-		return err;
++		goto release_resource;
+ 
++	host->busnr = port->busnr;
++	host->dev.parent = port->dev;
+ 	host->ops = &mtk_pcie_ops;
+-	host->sysdata = pcie;
++	host->map_irq = of_irq_parse_and_map_pci;
++	host->swizzle_irq = pci_common_swizzle;
++	host->sysdata = port;
+ 
+ 	err = pci_host_probe(host);
+-	if (err) {
+-		mtk_pcie_irq_teardown(pcie);
+-		mtk_pcie_power_down(pcie);
+-		return err;
+-	}
+-
++	if (err)
++		goto power_down;
++	
+ 	return 0;
++
++power_down:
++	mtk_pcie_power_down(port);
++release_resource:
++	pci_free_resource_list(&host->windows);
++/*begin: modify pcie_loopback_test,by laizhenhao,2021.05.06*/
++	dev_err(dev, "mtk_pcie_setup error!error = %d\n",err);
++	return err;
++/*end: modify pcie_loopback_test,by laizhenhao,2021.05.06*/
+ }
+ 
+ static void mtk_pcie_remove(struct platform_device *pdev)
+ {
+-	struct mtk_gen3_pcie *pcie = platform_get_drvdata(pdev);
+-	struct pci_host_bridge *host = pci_host_bridge_from_priv(pcie);
++	struct mtk_pcie_port *port = platform_get_drvdata(pdev);
++	struct pci_host_bridge *host = pci_host_bridge_from_priv(port);
+ 
+ 	pci_lock_rescan_remove();
+ 	pci_stop_root_bus(host->bus);
+ 	pci_remove_root_bus(host->bus);
+ 	pci_unlock_rescan_remove();
+ 
+-	mtk_pcie_irq_teardown(pcie);
+-	mtk_pcie_power_down(pcie);
++	mtk_pcie_irq_teardown(port);
++	mtk_pcie_power_down(port);
++}
++
++static void mtk_pcie_suspend_noirq_fixup_mt6890(struct mtk_pcie_port *port)
++{
++	void __iomem *mtcmos;
++	u32 val, offset;
++
++	if (port->sw_ver != CHIP_VER_E1)
++		return;
++
++	dev_info(port->dev, "%s\n", __func__);
++
++	if ((port->port_num < 0) || (port->port_num > 3)) {
++		dev_notice(port->dev, "unknown port_num, workaround abort\n");
++		return;
++	}
++
++	if (port->port_num < 3)
++		offset = 4 * port->port_num;
++	else
++		offset = 4 * 2;
++
++	mtcmos = ioremap(0x10006000, 0x1000);
++
++	/* Reset MAC */
++	val = readl(mtcmos + 0x330 + offset);
++	val &= ~BIT(0);
++	writel(val, mtcmos + 0x330 + offset);
++	val = readl(mtcmos + 0x330 + offset);
++	dev_info(port->dev, "MAC MTCMOS val = %#x\n", val);
++
++	/* PHY power down */
++	val = readl(mtcmos + 0x30c + offset);
++	val |= BIT(1);
++	writel(val, mtcmos + 0x30c + offset);
++	val |= BIT(4);
++	writel(val, mtcmos + 0x30c + offset);
++	val &= ~BIT(0);
++	writel(val, mtcmos + 0x30c + offset);
++	val &= ~BIT(2);
++	writel(val, mtcmos + 0x30c + offset);
++	val &= ~BIT(3);
++	writel(val, mtcmos + 0x30c + offset);
++
++	val = readl(mtcmos + 0x30c + offset);
++	dev_info(port->dev, "PHY MTCMOS val = %#x\n", val);
++
++	iounmap(mtcmos);
+ }
+ 
+-static void mtk_pcie_irq_save(struct mtk_gen3_pcie *pcie)
++static void mtk_pcie_resume_noirq_fixup_mt6890(struct mtk_pcie_port *port)
++{
++	void __iomem *mtcmos;
++	u32 val, offset;
++
++	if (port->sw_ver != CHIP_VER_E1)
++		return;
++
++	dev_info(port->dev, "%s\n", __func__);
++
++	if ((port->port_num < 0) || (port->port_num > 3)) {
++		dev_notice(port->dev, "unknown port_num, workaround abort\n");
++		return;
++	}
++
++	if (port->port_num < 3)
++		offset = 4 * port->port_num;
++	else
++		offset = 4 * 2;
++
++	mtcmos = ioremap(0x10006000, 0x1000);
++
++	/* PHY power up */
++	val = readl(mtcmos + 0x30c + offset);
++	val |= BIT(2);
++	writel(val, mtcmos + 0x30c + offset);
++	val |= BIT(3);
++	writel(val, mtcmos + 0x30c + offset);
++	val &= ~BIT(4);
++	writel(val, mtcmos + 0x30c + offset);
++	val &= ~BIT(1);
++	writel(val, mtcmos + 0x30c + offset);
++	val |= BIT(0);
++	writel(val, mtcmos + 0x30c + offset);
++
++	val = readl(mtcmos + 0x30c + offset);
++	dev_info(port->dev, "PHY MTCMOS val = %#x\n", val);
++
++	/* Release MAC */
++	val = readl(mtcmos + 0x330 + offset);
++	val |= BIT(0);
++	writel(val, mtcmos + 0x330 + offset);
++	dev_info(port->dev, "MAC MTCMOS val = %#x\n", val);
++
++	iounmap(mtcmos);
++}
++
++static void __maybe_unused mtk_pcie_irq_save(struct mtk_pcie_port *port)
+ {
+ 	int i;
+ 
+-	raw_spin_lock(&pcie->irq_lock);
++	raw_spin_lock(&port->irq_lock);
+ 
+-	pcie->saved_irq_state = readl_relaxed(pcie->base + PCIE_INT_ENABLE_REG);
++	port->saved_irq_state = readl(port->base + PCIE_INT_ENABLE_REG);
+ 
+ 	for (i = 0; i < PCIE_MSI_SET_NUM; i++) {
+-		struct mtk_msi_set *msi_set = &pcie->msi_sets[i];
++		struct mtk_msi_set *msi_set = &port->msi_sets[i];
+ 
+-		msi_set->saved_irq_state = readl_relaxed(msi_set->base +
+-					   PCIE_MSI_SET_ENABLE_OFFSET);
++		msi_set->saved_irq_state = readl(msi_set->base +
++						 PCIE_MSI_SET_ENABLE_OFFSET);
+ 	}
+ 
+-	raw_spin_unlock(&pcie->irq_lock);
++	raw_spin_unlock(&port->irq_lock);
+ }
+ 
+-static void mtk_pcie_irq_restore(struct mtk_gen3_pcie *pcie)
++static void __maybe_unused mtk_pcie_irq_restore(struct mtk_pcie_port *port)
+ {
+ 	int i;
+ 
+-	raw_spin_lock(&pcie->irq_lock);
++	raw_spin_lock(&port->irq_lock);
+ 
+-	writel_relaxed(pcie->saved_irq_state, pcie->base + PCIE_INT_ENABLE_REG);
++	writel(port->saved_irq_state, port->base + PCIE_INT_ENABLE_REG);
+ 
+ 	for (i = 0; i < PCIE_MSI_SET_NUM; i++) {
+-		struct mtk_msi_set *msi_set = &pcie->msi_sets[i];
++		struct mtk_msi_set *msi_set = &port->msi_sets[i];
+ 
+-		writel_relaxed(msi_set->saved_irq_state,
+-			       msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
++		writel(msi_set->saved_irq_state,
++		       msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
+ 	}
+ 
+-	raw_spin_unlock(&pcie->irq_lock);
++	raw_spin_unlock(&port->irq_lock);
+ }
+ 
+-static int mtk_pcie_turn_off_link(struct mtk_gen3_pcie *pcie)
++static int __maybe_unused mtk_pcie_turn_off_link(struct mtk_pcie_port *port)
+ {
+ 	u32 val;
+ 
+-	val = readl_relaxed(pcie->base + PCIE_ICMD_PM_REG);
++	val = readl(port->base + PCIE_ICMD_PM_REG);
+ 	val |= PCIE_TURN_OFF_LINK;
+-	writel_relaxed(val, pcie->base + PCIE_ICMD_PM_REG);
++	writel(val, port->base + PCIE_ICMD_PM_REG);
+ 
+ 	/* Check the link is L2 */
+-	return readl_poll_timeout(pcie->base + PCIE_LTSSM_STATUS_REG, val,
++	return readl_poll_timeout(port->base + PCIE_LTSSM_STATUS_REG, val,
+ 				  (PCIE_LTSSM_STATE(val) ==
+ 				   PCIE_LTSSM_STATE_L2_IDLE), 20,
+ 				   50 * USEC_PER_MSEC);
+ }
+ 
+-static int mtk_pcie_suspend_noirq(struct device *dev)
++static int __maybe_unused mtk_pcie_suspend_noirq(struct device *dev)
+ {
+-	struct mtk_gen3_pcie *pcie = dev_get_drvdata(dev);
+-	int err;
+-	u32 val;
++	struct mtk_pcie_port *port = dev_get_drvdata(dev);
++	int i, err;
++
++	if (port->is_suspended)
++		return 0;
++
++	mtk_pcie_irq_save(port);
+ 
+ 	/* Trigger link to L2 state */
+-	err = mtk_pcie_turn_off_link(pcie);
++	err = mtk_pcie_turn_off_link(port);
+ 	if (err) {
+-		dev_err(pcie->dev, "cannot enter L2 state\n");
+-		return err;
++		dev_notice(port->dev, "can not enter L2 state\n");
++		goto power_off;
+ 	}
+ 
+-	/* Pull down the PERST# pin */
+-	val = readl_relaxed(pcie->base + PCIE_RST_CTRL_REG);
+-	val |= PCIE_PE_RSTB;
+-	writel_relaxed(val, pcie->base + PCIE_RST_CTRL_REG);
++	/* Wait Harrier enter L2 state */
++	usleep_range(10 * 1000, 20 * 1000);
+ 
+-	dev_dbg(pcie->dev, "entered L2 states successfully");
++	dev_info(port->dev, "enter L2 state success");
+ 
+-	mtk_pcie_irq_save(pcie);
+-	mtk_pcie_power_down(pcie);
++power_off:
++	phy_power_off(port->phy);
++
++	for (i = 0; i < port->num_clks; i++)
++		clk_disable_unprepare(port->clks[i]);
++
++	mtk_pcie_suspend_noirq_fixup_mt6890(port);
++
++	port->is_suspended = true;
+ 
+ 	return 0;
+ }
+ 
+-static int mtk_pcie_resume_noirq(struct device *dev)
++static int __maybe_unused mtk_pcie_resume_noirq(struct device *dev)
+ {
+-	struct mtk_gen3_pcie *pcie = dev_get_drvdata(dev);
+-	int err;
++	struct mtk_pcie_port *port = dev_get_drvdata(dev);
++	int i, err;
+ 
+-	err = pcie->soc->power_up(pcie);
+-	if (err)
+-		return err;
++	if (!port->is_suspended)
++		return 0;
++
++	mtk_pcie_resume_noirq_fixup_mt6890(port);
++
++	phy_power_on(port->phy);
+ 
+-	err = mtk_pcie_startup_port(pcie);
++	for (i = 0; i < port->num_clks; i++) {
++		err = clk_prepare_enable(port->clks[i]);
++		if (err < 0) {
++			while (--i >= 0)
++				clk_disable_unprepare(port->clks[i]);
++			return err;
++		}
++	}
++
++	err = mtk_pcie_startup_port(port);
+ 	if (err) {
+-		mtk_pcie_power_down(pcie);
++		dev_notice(port->dev, "resume failed\n");
+ 		return err;
+ 	}
+ 
+-	mtk_pcie_irq_restore(pcie);
++	port->is_suspended = false;
++
++	mtk_pcie_irq_restore(port);
++
++	dev_info(port->dev, "resume done\n");
+ 
+ 	return 0;
+ }
+ 
+ static const struct dev_pm_ops mtk_pcie_pm_ops = {
+-	NOIRQ_SYSTEM_SLEEP_PM_OPS(mtk_pcie_suspend_noirq,
+-				  mtk_pcie_resume_noirq)
++	SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(mtk_pcie_suspend_noirq,
++				      mtk_pcie_resume_noirq)
+ };
+ 
+-static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt8192 = {
+-	.power_up = mtk_pcie_power_up,
+-	.phy_resets = {
+-		.id[0] = "phy",
+-		.num_resets = 1,
+-	},
+-};
++static void mtk_pcie_mtcmos_fixup_mt6890(struct pci_dev *pdev)
++{
++	struct mtk_pcie_port *port = pdev->bus->sysdata;
++	struct device *dev = port->dev;
++	struct generic_pm_domain *pcie_pd;
+ 
+-static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_en7581 = {
+-	.power_up = mtk_pcie_en7581_power_up,
+-	.phy_resets = {
+-		.id[0] = "phy-lane0",
+-		.id[1] = "phy-lane1",
+-		.id[2] = "phy-lane2",
+-		.num_resets = 3,
+-	},
+-};
++	if (port->sw_ver != CHIP_VER_E1)
++		return;
++
++	dev_info(dev, "%s\n", __func__);
++
++	if (dev->pm_domain) {
++		/* Configure the power domain as always on */
++		pcie_pd = pd_to_genpd(dev->pm_domain);
++		pcie_pd->flags |= GENPD_FLAG_ALWAYS_ON;
++	}
++}
++
++DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_MEDIATEK, 0x4d75,
++			mtk_pcie_mtcmos_fixup_mt6890);
+ 
+ static const struct of_device_id mtk_pcie_of_match[] = {
+-	{ .compatible = "airoha,en7581-pcie", .data = &mtk_pcie_soc_en7581 },
+-	{ .compatible = "mediatek,mt8192-pcie", .data = &mtk_pcie_soc_mt8192 },
++	{ .compatible = "mediatek,gen3-pcie" },
++	{ .compatible = "mediatek,mt6880-pcie" },
++	{ .compatible = "mediatek,mt6890-pcie" },
+ 	{},
+ };
+-MODULE_DEVICE_TABLE(of, mtk_pcie_of_match);
+ 
+ static struct platform_driver mtk_pcie_driver = {
+ 	.probe = mtk_pcie_probe,
+-	.remove_new = mtk_pcie_remove,
++	.remove = mtk_pcie_remove,
+ 	.driver = {
+-		.name = "mtk-pcie-gen3",
++		.name = "mtk-pcie",
+ 		.of_match_table = mtk_pcie_of_match,
+ 		.pm = &mtk_pcie_pm_ops,
+ 	},
+ };
+ 
+ module_platform_driver(mtk_pcie_driver);
+-MODULE_DESCRIPTION("MediaTek Gen3 PCIe host controller driver");
+ MODULE_LICENSE("GPL v2");
+--- a/drivers/phy/mediatek/phy-mtk-pcie.c
++++ b/drivers/phy/mediatek/phy-mtk-pcie.c
+@@ -1,266 +1,391 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /*
+- * Copyright (c) 2022 MediaTek Inc.
++ * Copyright (c) 2020 MediaTek Inc.
+  * Author: Jianjun Wang <jianjun.wang@mediatek.com>
++ *
+  */
+ 
+-#include <linux/bitfield.h>
++#include <dt-bindings/phy/phy.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
+ #include <linux/module.h>
+ #include <linux/nvmem-consumer.h>
+-#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/of_device.h>
++#include <linux/phy/pcie.h>
+ #include <linux/phy/phy.h>
++#include <linux/pm_domain.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
++#include <linux/sysfs.h>
+ 
+-#include "phy-mtk-io.h"
+-
+-#define PEXTP_ANA_GLB_00_REG		0x9000
+-/* Internal Resistor Selection of TX Bias Current */
+-#define EFUSE_GLB_INTR_SEL		GENMASK(28, 24)
+-
+-#define PEXTP_ANA_LN0_TRX_REG		0xa000
+-
+-#define PEXTP_ANA_TX_REG		0x04
+-/* TX PMOS impedance selection */
+-#define EFUSE_LN_TX_PMOS_SEL		GENMASK(5, 2)
+-/* TX NMOS impedance selection */
+-#define EFUSE_LN_TX_NMOS_SEL		GENMASK(11, 8)
+-
+-#define PEXTP_ANA_RX_REG		0x3c
+-/* RX impedance selection */
+-#define EFUSE_LN_RX_SEL			GENMASK(3, 0)
+-
+-#define PEXTP_ANA_LANE_OFFSET		0x100
+-
+-/**
+- * struct mtk_pcie_lane_efuse - eFuse data for each lane
+- * @tx_pmos: TX PMOS impedance selection data
+- * @tx_nmos: TX NMOS impedance selection data
+- * @rx_data: RX impedance selection data
+- * @lane_efuse_supported: software eFuse data is supported for this lane
+- */
+-struct mtk_pcie_lane_efuse {
+-	u32 tx_pmos;
+-	u32 tx_nmos;
+-	u32 rx_data;
+-	bool lane_efuse_supported;
+-};
+-
+-/**
+- * struct mtk_pcie_phy_data - phy data for each SoC
+- * @num_lanes: supported lane numbers
+- * @sw_efuse_supported: support software to load eFuse data
+- */
+-struct mtk_pcie_phy_data {
+-	int num_lanes;
+-	bool sw_efuse_supported;
+-};
++#define PCIE_PHY_0_NUM			0
++#define PCIE_PHY_1_NUM			1
++#define PCIE_PHY_2_NUM			2
++#define PCIE_PHY_3_NUM			3
++#define PCIE_PHY_0_EFUSE_CNT		5
++#define PCIE_PHY_CKM_REG04		0x04
++#define PCIE_EFSUE_P1_INDEX		0x108
++#define PCIE_EFSUE_P2_INDEX		0x10C
++#define PCIE_EFSUE_P3_INDEX		0x110
++#define CKM_PT0_CKTX_IMPSEL(val)	((val) & GENMASK(3, 0))
++#define CKM_PT0_CKTX_R50_EN		BIT(5)
++#define CKM_PT0_CKTX_SLEW(val)		((val << 8) & GENMASK(9, 8))
++#define CKM_PT0_CKTX_OFFSET(val)	((val << 10) & GENMASK(11, 10))
++#define CKM_PT0_CKTX_AMP(val)		((val << 12) & GENMASK(15, 12))
++
++#define PEXTP_GLB_00_RG			0x9000
++#define PEXTP_04_RG			0xA004
++#define PEXTP_3C_RG			0xA03C
++#define PEXTP_104_RG			0xA104
++#define PEXTP_13C_RG			0xA13c
++
++#define EFUSE_FIELD_SIZE		4
++#define EFUSE_SHIFT(val, right, left, left_phy) \
++		((((val) & GENMASK(right, left)) >> (left)) << (left_phy))
+ 
+-/**
+- * struct mtk_pcie_phy - PCIe phy driver main structure
+- * @dev: pointer to device
+- * @phy: pointer to generic phy
+- * @sif_base: IO mapped register base address of system interface
+- * @data: pointer to SoC dependent data
+- * @sw_efuse_en: software eFuse enable status
+- * @efuse_glb_intr: internal resistor selection of TX bias current data
+- * @efuse: pointer to eFuse data for each lane
+- */
+ struct mtk_pcie_phy {
+ 	struct device *dev;
+ 	struct phy *phy;
+ 	void __iomem *sif_base;
+-	const struct mtk_pcie_phy_data *data;
++	void __iomem *ckm_base;
++	struct clk *pipe_clk;	/* pipe clock to mac */
++	int index;
++	enum phy_mode mode;
++};
+ 
+-	bool sw_efuse_en;
+-	u32 efuse_glb_intr;
+-	struct mtk_pcie_lane_efuse *efuse;
++static const unsigned int efuse_field_offset[PCIE_PHY_0_EFUSE_CNT] = {
++	0x100, 0x104, 0x1B4, 0x1BC, 0x1C0
+ };
+ 
+-static void mtk_pcie_efuse_set_lane(struct mtk_pcie_phy *pcie_phy,
+-				    unsigned int lane)
++/*
++ * MT6890 RC portA is unlike the other ports, needs to get
++ * impedance select values from the efuse's multiple registers.
++ */
++static int pcie_fetch_efuse_scatter(struct mtk_pcie_phy *pcie_phy)
+ {
+-	struct mtk_pcie_lane_efuse *data = &pcie_phy->efuse[lane];
+-	void __iomem *addr;
++	struct nvmem_device *nvmem_dev;
++	u32 efuse_addr[PCIE_PHY_0_EFUSE_CNT] = {0}, val;
++	int ret;
++	int i;
+ 
+-	if (!data->lane_efuse_supported)
+-		return;
++	nvmem_dev = nvmem_device_get(pcie_phy->dev, "mtk_efuse");
++	if (IS_ERR(nvmem_dev)) {
++		if (PTR_ERR(nvmem_dev) == -EPROBE_DEFER)
++			return PTR_ERR(nvmem_dev);
++		return -EINVAL;
++	}
+ 
+-	addr = pcie_phy->sif_base + PEXTP_ANA_LN0_TRX_REG +
+-	       lane * PEXTP_ANA_LANE_OFFSET;
++	for (i = 0; i < PCIE_PHY_0_EFUSE_CNT; i++) {
++		ret = nvmem_device_read(nvmem_dev, efuse_field_offset[i],
++					   EFUSE_FIELD_SIZE, &efuse_addr[i]);
++		if (ret != EFUSE_FIELD_SIZE) {
++			nvmem_device_put(nvmem_dev);
++			dev_warn(pcie_phy->dev, "pcie efuse val is error\n");
++			return -EINVAL;
++		}
++	}
+ 
+-	mtk_phy_update_field(addr + PEXTP_ANA_TX_REG, EFUSE_LN_TX_PMOS_SEL,
+-			     data->tx_pmos);
++	/* PEXTP_GLB_00_RG[28:24] Internal RG Selection of TX Bias Current */
++	val = readl(pcie_phy->sif_base + PEXTP_GLB_00_RG);
++	val = (val & ~GENMASK(28, 24)) | EFUSE_SHIFT(efuse_addr[0], 27, 23, 24);
++	writel(val, pcie_phy->sif_base + PEXTP_GLB_00_RG);
++
++	/* PCIE_PHY_CKM_REG04[3:0] Internal R50 impedance select */
++	val = readl(pcie_phy->ckm_base + PCIE_PHY_CKM_REG04);
++	val = (val & ~GENMASK(3, 0)) | EFUSE_SHIFT(efuse_addr[1], 8, 5, 0);
++	writel(val, pcie_phy->ckm_base + PCIE_PHY_CKM_REG04);
++
++	/* PEXTP_04_RG[5:2] LN0 TX PMOS impedance selection */
++	val = readl(pcie_phy->sif_base + PEXTP_04_RG);
++	val = (val & ~GENMASK(5, 2)) | EFUSE_SHIFT(efuse_addr[2], 4, 1, 2);
++	writel(val, pcie_phy->sif_base + PEXTP_04_RG);
++
++	/* PEXTP_104_RG[5:2] LN1 TX PMOS impedance selection */
++	val = readl(pcie_phy->sif_base + PEXTP_104_RG);
++	val = (val & ~GENMASK(5, 2)) | EFUSE_SHIFT(efuse_addr[2], 8, 5, 2);
++	writel(val, pcie_phy->sif_base + PEXTP_104_RG);
++
++	/* PEXTP_04_RG[11:8] LN0 TX NMOS impedance selection */
++	val = readl(pcie_phy->sif_base + PEXTP_04_RG);
++	val = (val & ~GENMASK(11, 8)) | EFUSE_SHIFT(efuse_addr[2], 20, 17, 8);
++	writel(val, pcie_phy->sif_base + PEXTP_04_RG);
++
++	/* PEXTP_104_RG[11:8] LN1 TX NMOS impedance selection */
++	val = readl(pcie_phy->sif_base + PEXTP_104_RG);
++	val = (val & ~GENMASK(11, 8)) | EFUSE_SHIFT(efuse_addr[2], 24, 21, 8);
++	writel(val, pcie_phy->sif_base + PEXTP_104_RG);
++
++	/* PEXTP_3C_RG[3:0] LN0 RX impedance selection */
++	val = readl(pcie_phy->sif_base + PEXTP_3C_RG);
++	val = (val & ~GENMASK(3, 0)) | EFUSE_SHIFT(efuse_addr[3], 31, 28, 0);
++	writel(val, pcie_phy->sif_base + PEXTP_3C_RG);
++
++	/* PEXTP_13C_RG[3:0] LN1 RX impedance selection */
++	val = readl(pcie_phy->sif_base + PEXTP_13C_RG);
++	val = (val & ~GENMASK(3, 0)) | EFUSE_SHIFT(efuse_addr[4], 3, 0, 0);
++	writel(val, pcie_phy->sif_base + PEXTP_13C_RG);
+ 
+-	mtk_phy_update_field(addr + PEXTP_ANA_TX_REG, EFUSE_LN_TX_NMOS_SEL,
+-			     data->tx_nmos);
++	nvmem_device_put(nvmem_dev);
+ 
+-	mtk_phy_update_field(addr + PEXTP_ANA_RX_REG, EFUSE_LN_RX_SEL,
+-			     data->rx_data);
++	return 0;
+ }
+ 
+-/**
+- * mtk_pcie_phy_init() - Initialize the phy
+- * @phy: the phy to be initialized
+- *
+- * Initialize the phy by setting the efuse data.
+- * The hardware settings will be reset during suspend, it should be
+- * reinitialized when the consumer calls phy_init() again on resume.
+- */
+-static int mtk_pcie_phy_init(struct phy *phy)
++static int pcie_fetch_efuse_unify(struct mtk_pcie_phy *pcie_phy)
+ {
+-	struct mtk_pcie_phy *pcie_phy = phy_get_drvdata(phy);
+-	int i;
++	struct nvmem_device *nvmem_dev;
++	u32 efuse_addr = 0, val;
++	unsigned int efuse_index_offset = 0;
++	int ret;
++
++	switch (pcie_phy->index) {
++	case PCIE_PHY_1_NUM:
++		efuse_index_offset = PCIE_EFSUE_P1_INDEX;
++		break;
++	case PCIE_PHY_2_NUM:
++		efuse_index_offset = PCIE_EFSUE_P2_INDEX;
++		break;
++	case PCIE_PHY_3_NUM:
++		efuse_index_offset = PCIE_EFSUE_P3_INDEX;
++		break;
++	default:
++		dev_info(pcie_phy->dev, "pcie phy num for efuse is error\n");
++	}
++
++	nvmem_dev = nvmem_device_get(pcie_phy->dev, "mtk_efuse");
++	if (IS_ERR(nvmem_dev)) {
++		if (PTR_ERR(nvmem_dev) == -EPROBE_DEFER)
++			return PTR_ERR(nvmem_dev);
++		return -EINVAL;
++	}
+ 
+-	if (!pcie_phy->sw_efuse_en)
+-		return 0;
++	ret = nvmem_device_read(nvmem_dev, efuse_index_offset,
++				 EFUSE_FIELD_SIZE, &efuse_addr);
++	if (ret != EFUSE_FIELD_SIZE) {
++		nvmem_device_put(nvmem_dev);
++		dev_warn(pcie_phy->dev, "pcie efuse val is error\n");
++		return -EINVAL;
++	}
+ 
+-	/* Set global data */
+-	mtk_phy_update_field(pcie_phy->sif_base + PEXTP_ANA_GLB_00_REG,
+-			     EFUSE_GLB_INTR_SEL, pcie_phy->efuse_glb_intr);
++	/* PEXTP_3C_RG[3:0] LN0 RX impedance selection */
++	val = readl(pcie_phy->sif_base + PEXTP_3C_RG);
++	val = (val & ~GENMASK(3, 0)) | EFUSE_SHIFT(efuse_addr, 3, 0, 0);
++	writel(val, pcie_phy->sif_base + PEXTP_3C_RG);
++
++	/* PEXTP_04_RG[5:2] LN0 TX PMOS impedance selection */
++	val = readl(pcie_phy->sif_base + PEXTP_04_RG);
++	val = (val & ~GENMASK(5, 2)) | EFUSE_SHIFT(efuse_addr, 7, 4, 2);
++	writel(val, pcie_phy->sif_base + PEXTP_04_RG);
++
++	/* PEXTP_04_RG[11:8] LN0 TX NMOS impedance selection */
++	val = readl(pcie_phy->sif_base + PEXTP_04_RG);
++	val = (val & ~GENMASK(11, 8)) | EFUSE_SHIFT(efuse_addr, 11, 8, 8);
++	writel(val, pcie_phy->sif_base + PEXTP_04_RG);
++
++	/* PEXTP_GLB_00_RG[28:24] Internal RG Selection of TX Bias Current */
++	val = readl(pcie_phy->sif_base + PEXTP_GLB_00_RG);
++	val = (val & ~GENMASK(28, 24)) | EFUSE_SHIFT(efuse_addr, 16, 12, 24);
++	writel(val, pcie_phy->sif_base + PEXTP_GLB_00_RG);
++
++	/* portB is two lanes */
++	if (pcie_phy->index == 1) {
++		/* PEXTP_13C_RG[3:0] LN1 RX impedance selection */
++		val = readl(pcie_phy->sif_base + PEXTP_13C_RG);
++		val = (val & ~GENMASK(3, 0)) |
++					EFUSE_SHIFT(efuse_addr, 20, 17, 0);
++		writel(val, pcie_phy->sif_base + PEXTP_13C_RG);
++
++		/* PEXTP_104_RG[5:2] LN1 TX PMOS impedance selection */
++		val = readl(pcie_phy->sif_base + PEXTP_104_RG);
++		val = (val & ~GENMASK(5, 2)) |
++					EFUSE_SHIFT(efuse_addr, 24, 21, 2);
++		writel(val, pcie_phy->sif_base + PEXTP_104_RG);
++
++		/* PEXTP_104_RG[11:8] LN1 TX NMOS impedance selection */
++		val = readl(pcie_phy->sif_base + PEXTP_104_RG);
++		val = (val & ~GENMASK(11, 8)) |
++					EFUSE_SHIFT(efuse_addr, 28, 25, 8);
++		writel(val, pcie_phy->sif_base + PEXTP_104_RG);
++	}
+ 
+-	for (i = 0; i < pcie_phy->data->num_lanes; i++)
+-		mtk_pcie_efuse_set_lane(pcie_phy, i);
++	nvmem_device_put(nvmem_dev);
+ 
+ 	return 0;
+ }
+ 
+-static const struct phy_ops mtk_pcie_phy_ops = {
+-	.init	= mtk_pcie_phy_init,
+-	.owner	= THIS_MODULE,
+-};
+-
+-static int mtk_pcie_efuse_read_for_lane(struct mtk_pcie_phy *pcie_phy,
+-					unsigned int lane)
++static int mtk_pcie_phy_calibrate(struct phy *phy)
+ {
+-	struct mtk_pcie_lane_efuse *efuse = &pcie_phy->efuse[lane];
++	struct mtk_pcie_phy *pcie_phy = phy_get_drvdata(phy);
+ 	struct device *dev = pcie_phy->dev;
+-	char efuse_id[16];
+-	int ret;
++	struct generic_pm_domain *pcie_pd;
++	int err;
+ 
+-	snprintf(efuse_id, sizeof(efuse_id), "tx_ln%d_pmos", lane);
+-	ret = nvmem_cell_read_variable_le_u32(dev, efuse_id, &efuse->tx_pmos);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "Failed to read %s\n", efuse_id);
+-
+-	snprintf(efuse_id, sizeof(efuse_id), "tx_ln%d_nmos", lane);
+-	ret = nvmem_cell_read_variable_le_u32(dev, efuse_id, &efuse->tx_nmos);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "Failed to read %s\n", efuse_id);
+-
+-	snprintf(efuse_id, sizeof(efuse_id), "rx_ln%d", lane);
+-	ret = nvmem_cell_read_variable_le_u32(dev, efuse_id, &efuse->rx_data);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "Failed to read %s\n", efuse_id);
+-
+-	if (!(efuse->tx_pmos || efuse->tx_nmos || efuse->rx_data))
+-		return dev_err_probe(dev, -EINVAL,
+-				     "No eFuse data found for lane%d, but dts enable it\n",
+-				     lane);
++	if (pcie_phy->mode == PHY_MODE_PCIE_EP) {
++		dev_info(pcie_phy->dev, "set phy to EP mode\n");
++		if (dev->pm_domain) {
++			pcie_pd = pd_to_genpd(dev->pm_domain);
++			pcie_pd->flags |= GENPD_FLAG_ALWAYS_ON;
++		}
++	}
+ 
+-	efuse->lane_efuse_supported = true;
++	if (pcie_phy->mode == PHY_MODE_PCIE_RC) {
++		if (pcie_phy->index == PCIE_PHY_0_NUM) {
++			err = pcie_fetch_efuse_scatter(pcie_phy);
++			if (err)
++				dev_warn(dev, "no efuse access, keeping PHY defaults\n");
++		}
++
++		if (pcie_phy->index > PCIE_PHY_0_NUM) {
++			err = pcie_fetch_efuse_unify(pcie_phy);
++			if (err)
++				dev_warn(dev, "no efuse access, keeping PHY defaults\n");
++		}
++	}
+ 
+ 	return 0;
+ }
+ 
+-static int mtk_pcie_read_efuse(struct mtk_pcie_phy *pcie_phy)
++static int mtk_pcie_phy_power_on(struct phy *phy)
+ {
+-	struct device *dev = pcie_phy->dev;
+-	bool nvmem_enabled;
+-	int ret, i;
++	struct mtk_pcie_phy *pcie_phy = phy_get_drvdata(phy);
++	int val, ret;
+ 
+-	/* nvmem data is optional */
+-	nvmem_enabled = device_property_present(dev, "nvmem-cells");
+-	if (!nvmem_enabled)
+-		return 0;
+-
+-	ret = nvmem_cell_read_variable_le_u32(dev, "glb_intr",
+-					      &pcie_phy->efuse_glb_intr);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "Failed to read glb_intr\n");
+-
+-	pcie_phy->sw_efuse_en = true;
+-
+-	pcie_phy->efuse = devm_kzalloc(dev, pcie_phy->data->num_lanes *
+-				       sizeof(*pcie_phy->efuse), GFP_KERNEL);
+-	if (!pcie_phy->efuse)
+-		return -ENOMEM;
++	ret = pm_runtime_resume_and_get(pcie_phy->dev);
++	if (ret < 0)
++		return ret;
++
++	if (pcie_phy->mode == PHY_MODE_PCIE_RC) {
++		val = readl(pcie_phy->ckm_base + PCIE_PHY_CKM_REG04);
++		val &= ~GENMASK(11, 10);
++		val |= CKM_PT0_CKTX_OFFSET(0x2);
++		writel(val, pcie_phy->ckm_base + PCIE_PHY_CKM_REG04);
++	}
+ 
+-	for (i = 0; i < pcie_phy->data->num_lanes; i++) {
+-		ret = mtk_pcie_efuse_read_for_lane(pcie_phy, i);
+-		if (ret)
++	/* provide pipe clock to pcie mac */
++	if (pcie_phy->pipe_clk) {
++		ret = clk_prepare_enable(pcie_phy->pipe_clk);
++		if (ret) {
++			pm_runtime_put_sync(pcie_phy->dev);
++			dev_err(pcie_phy->dev, "failed to enable pipe_clk\n");
+ 			return ret;
++		}
+ 	}
+ 
+ 	return 0;
+ }
+ 
++static int mtk_pcie_phy_power_off(struct phy *phy)
++{
++	struct mtk_pcie_phy *pcie_phy = phy_get_drvdata(phy);
++
++	if (pcie_phy->pipe_clk)
++		clk_disable_unprepare(pcie_phy->pipe_clk);
++
++	pm_runtime_put_sync(pcie_phy->dev);
++
++	return 0;
++}
++
++static int mtk_pcie_phy_exit(struct phy *phy)
++{
++	return 0;
++}
++
++static int mtk_pcie_phy_set_mode(struct phy *phy, enum phy_mode mode, int submode)
++{
++	struct mtk_pcie_phy *pcie_phy = phy_get_drvdata(phy);
++
++	/* 6.12: RC/EP is carried in the submode argument now */
++	pcie_phy->mode = submode;
++
++	return 0;
++}
++
++static const struct phy_ops mtk_pcie_phy_ops = {
++	.calibrate	= mtk_pcie_phy_calibrate,
++	.exit		= mtk_pcie_phy_exit,
++	.power_on	= mtk_pcie_phy_power_on,
++	.power_off	= mtk_pcie_phy_power_off,
++	.set_mode	= mtk_pcie_phy_set_mode,
++	.owner		= THIS_MODULE,
++};
++
++static struct phy *mtk_pcie_phy_xlate(struct device *dev,
++					const struct of_phandle_args *args)
++{
++	struct mtk_pcie_phy *pcie_phy = dev_get_drvdata(dev);
++
++	if (!pcie_phy)
++		return NULL;
++
++	return pcie_phy->phy;
++}
++
+ static int mtk_pcie_phy_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct phy_provider *provider;
++	struct resource *reg_res;
+ 	struct mtk_pcie_phy *pcie_phy;
+-	int ret;
+ 
+ 	pcie_phy = devm_kzalloc(dev, sizeof(*pcie_phy), GFP_KERNEL);
+ 	if (!pcie_phy)
+ 		return -ENOMEM;
+ 
+-	pcie_phy->sif_base = devm_platform_ioremap_resource_byname(pdev, "sif");
+-	if (IS_ERR(pcie_phy->sif_base))
+-		return dev_err_probe(dev, PTR_ERR(pcie_phy->sif_base),
+-				     "Failed to map phy-sif base\n");
++	pcie_phy->dev = dev;
++	/* Generic PHY IDs also include USB and change with probe order. */
++	pcie_phy->index = of_alias_get_id(dev->of_node, "pciephy");
++	if (pcie_phy->index < 0 || pcie_phy->index > PCIE_PHY_3_NUM)
++		return -EINVAL;
++
++	pcie_phy->pipe_clk = devm_clk_get_optional(dev, "pipe_clk");
++	if (IS_ERR(pcie_phy->pipe_clk))
++		return PTR_ERR(pcie_phy->pipe_clk);
++
++	reg_res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "phy-sif");
++	pcie_phy->sif_base = devm_ioremap_resource(dev, reg_res);
++	if (IS_ERR(pcie_phy->sif_base)) {
++		dev_warn(dev, "failed to map pcie phy base\n");
++		return PTR_ERR(pcie_phy->sif_base);
++	}
+ 
+-	pcie_phy->phy = devm_phy_create(dev, dev->of_node, &mtk_pcie_phy_ops);
+-	if (IS_ERR(pcie_phy->phy))
+-		return dev_err_probe(dev, PTR_ERR(pcie_phy->phy),
+-				     "Failed to create PCIe phy\n");
++	reg_res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "phy-ckm");
++	pcie_phy->ckm_base = devm_ioremap_resource(dev, reg_res);
++	if (IS_ERR(pcie_phy->ckm_base)) {
++		dev_warn(dev, "failed to map pcie phy base\n");
++		return PTR_ERR(pcie_phy->ckm_base);
++	}
+ 
+-	pcie_phy->dev = dev;
+-	pcie_phy->data = of_device_get_match_data(dev);
+-	if (!pcie_phy->data)
+-		return dev_err_probe(dev, -EINVAL, "Failed to get phy data\n");
+-
+-	if (pcie_phy->data->sw_efuse_supported) {
+-		/*
+-		 * Failed to read the efuse data is not a fatal problem,
+-		 * ignore the failure and keep going.
+-		 */
+-		ret = mtk_pcie_read_efuse(pcie_phy);
+-		if (ret == -EPROBE_DEFER || ret == -ENOMEM)
+-			return ret;
++	devm_pm_runtime_enable(dev);
++	platform_set_drvdata(pdev, pcie_phy);
++
++	pcie_phy->phy = devm_phy_create(dev, dev->of_node, &mtk_pcie_phy_ops);
++	if (IS_ERR(pcie_phy->phy)) {
++		dev_err(dev, "failed to create pcie phy\n");
++		return PTR_ERR(pcie_phy->phy);
+ 	}
+ 
+ 	phy_set_drvdata(pcie_phy->phy, pcie_phy);
+ 
+-	provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
+-	if (IS_ERR(provider))
+-		return dev_err_probe(dev, PTR_ERR(provider),
+-				     "PCIe phy probe failed\n");
++	provider = devm_of_phy_provider_register(dev, mtk_pcie_phy_xlate);
+ 
+-	return 0;
++	return PTR_ERR_OR_ZERO(provider);
+ }
+ 
+-static const struct mtk_pcie_phy_data mt8195_data = {
+-	.num_lanes = 2,
+-	.sw_efuse_supported = true,
+-};
+-
+-static const struct of_device_id mtk_pcie_phy_of_match[] = {
+-	{ .compatible = "mediatek,mt8195-pcie-phy", .data = &mt8195_data },
++static const struct of_device_id mtk_pcie_phy_id_table[] = {
++	{ .compatible = "mediatek,mt6880-pcie-phy" },
+ 	{ },
+ };
+-MODULE_DEVICE_TABLE(of, mtk_pcie_phy_of_match);
+ 
+ static struct platform_driver mtk_pcie_phy_driver = {
+ 	.probe	= mtk_pcie_phy_probe,
+ 	.driver	= {
+-		.name = "mtk-pcie-phy",
+-		.of_match_table = mtk_pcie_phy_of_match,
++		.name	= "mtk-pcie-phy",
++		.of_match_table = mtk_pcie_phy_id_table,
+ 	},
+ };
+-module_platform_driver(mtk_pcie_phy_driver);
+ 
+-MODULE_DESCRIPTION("MediaTek PCIe PHY driver");
+-MODULE_AUTHOR("Jianjun Wang <jianjun.wang@mediatek.com>");
+-MODULE_LICENSE("GPL");
++module_platform_driver(mtk_pcie_phy_driver);
++MODULE_LICENSE("GPL v2");
+--- a/drivers/pinctrl/mediatek/Kconfig
++++ b/drivers/pinctrl/mediatek/Kconfig
+@@ -263,4 +263,14 @@
+ 	default MFD_MT6397
+ 	select PINCTRL_MTK
+ 
++config PINCTRL_MT6880
++	bool "MediaTek MT6880 pin control"
++	depends on OF
++	depends on ARM64 || COMPILE_TEST
++	default ARM64 && ARCH_MEDIATEK
++	select PINCTRL_MTK_PARIS
++	help
++	  Pin controller and GPIO driver for MediaTek MT6890/MT6880 (paris),
++	  from the vendor SDK source.
++
+ endmenu
+--- a/drivers/pinctrl/mediatek/Makefile
++++ b/drivers/pinctrl/mediatek/Makefile
+@@ -37,3 +37,4 @@
+ obj-$(CONFIG_PINCTRL_MT8365)		+= pinctrl-mt8365.o
+ obj-$(CONFIG_PINCTRL_MT8516)		+= pinctrl-mt8516.o
+ obj-$(CONFIG_PINCTRL_MT6397)		+= pinctrl-mt6397.o
++obj-$(CONFIG_PINCTRL_MT6880)		+= pinctrl-mt6880.o
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -1264,7 +1264,7 @@
+ 	return ret;
+ }
+ 
+-static bool pd_ignore_unused;
++static bool pd_ignore_unused = true; /* Meteor2 bring-up (apply.py 12) */
+ static int __init pd_ignore_unused_setup(char *__unused)
+ {
+ 	pd_ignore_unused = true;
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+@@ -24,6 +24,7 @@
+ #include "mt8188-pm-domains.h"
+ #include "mt8192-pm-domains.h"
+ #include "mt8195-pm-domains.h"
++#include "mt6890-pm-domains.h"
+ #include "mt8365-pm-domains.h"
+ 
+ #define MTK_POLL_DELAY_US		10
+@@ -230,6 +231,75 @@
+ 	return supply ? regulator_disable(supply) : 0;
+ }
+ 
++#ifdef MTK_SCPD_MT6890_MD	/* apply.py 24 */
++/* bus protection of the MT6890 modem: {set, clr, sta, mask} in infracfg_ao, in the vendor's order */
++static const u32 mt6890_md_bp[][4] = {
++	{ 0x02a0, 0x02a4, 0x0228, BIT(7) },
++	{ 0x0b84, 0x0b88, 0x0b90, BIT(2) | BIT(10) },
++	{ 0x0ba4, 0x0ba8, 0x0bb0, BIT(6) },
++};
++
++static int mt6890_md_power_on(struct scpsys_domain *pd)
++{
++	struct scpsys *scpsys = pd->scpsys;
++	u32 c, st, v;
++	int i, ret;
++
++	regmap_read(scpsys->base, pd->data->ctl_offs, &c);
++	regmap_read(scpsys->base, pd->data->pwr_sta_offs, &st);
++	if ((st & pd->data->sta_mask) && (c & PWR_RST_B_BIT)) {
++		dev_info(scpsys->dev, "md1: on (PWR_CON %#x PWR_STATUS %#x), kept as is\n", c, st);
++		return 0;
++	}
++	regmap_clear_bits(scpsys->base, 0x398, GENMASK(1, 0));		/* external buck isolation off */
++	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_RST_B_BIT);	/* MD: RST_B before PWR_ON */
++	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
++	ret = regmap_read_poll_timeout(scpsys->base, pd->data->pwr_sta_offs, st, st & pd->data->sta_mask,
++				       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
++	if (ret) {
++		dev_err(scpsys->dev, "md1: no power ack (PWR_STATUS %#x)\n", st);
++		return ret;
++	}
++	for (i = ARRAY_SIZE(mt6890_md_bp) - 1; i >= 0; i--) {
++		regmap_write(pd->infracfg, mt6890_md_bp[i][1], mt6890_md_bp[i][3]);
++		if (regmap_read_poll_timeout(pd->infracfg, mt6890_md_bp[i][2], v, !(v & mt6890_md_bp[i][3]),
++					     MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT))
++			dev_warn(scpsys->dev, "md1: bus protection %#x not released (%#x)\n", mt6890_md_bp[i][2], v);
++	}
++	dev_info(scpsys->dev, "md1: powered on\n");
++	return 0;
++}
++
++static int mt6890_md_power_off(struct scpsys_domain *pd)
++{
++	struct scpsys *scpsys = pd->scpsys;
++	u32 st, v;
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(mt6890_md_bp); i++) {
++		regmap_write(pd->infracfg, mt6890_md_bp[i][0], mt6890_md_bp[i][3]);
++		ret = regmap_read_poll_timeout(pd->infracfg, mt6890_md_bp[i][2], v,
++					       (v & mt6890_md_bp[i][3]) == mt6890_md_bp[i][3],
++					       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
++		if (ret) {
++			dev_err(scpsys->dev, "md1: bus protection %#x not set (%#x)\n", mt6890_md_bp[i][2], v);
++			return ret;
++		}
++	}
++	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
++	ret = regmap_read_poll_timeout(scpsys->base, pd->data->pwr_sta_offs, st, !(st & pd->data->sta_mask),
++				       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
++	if (ret) {
++		dev_err(scpsys->dev, "md1: still on after power-off (PWR_STATUS %#x)\n", st);
++		return ret;
++	}
++	regmap_set_bits(scpsys->base, 0x398, GENMASK(1, 0));		/* isolation before RST_B */
++	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_RST_B_BIT);
++	dev_info(scpsys->dev, "md1: powered off\n");
++	return 0;
++}
++#endif
++
+ static int scpsys_power_on(struct generic_pm_domain *genpd)
+ {
+ 	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
+@@ -237,6 +307,28 @@
+ 	bool tmp;
+ 	int ret;
+ 
++#ifdef MTK_SCPD_MT6890_MD	/* apply.py 24 */
++	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MT6890_MD))
++		return mt6890_md_power_on(pd);
++#endif
++#ifdef MTK_SCPD_MT6890_NETSYS_SRAM	/* apply.py 23 */
++	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MT6890_NETSYS_SRAM)) {
++		u32 c, s, st;
++
++		regmap_read(scpsys->base, pd->data->ctl_offs, &c);
++		regmap_read(scpsys->base, 0x378, &s);
++		regmap_read(scpsys->base, 0x16c, &st);
++		dev_info(scpsys->dev, "%s as found: PWR_CON %#x S_SRAM_CON %#x PWR_STATUS %#x\n",
++			 genpd->name, c, s, st);
++		/* LK powers NETSYS for the MED engine (medmcu firmware, medhw-gc microcode) when the DT has
++		 * the stock medmcu node: leave its state alone instead of running the power-on again */
++		if ((st & pd->data->sta_mask) && (c & PWR_RST_B_BIT) && !(c & PWR_ISO_BIT) &&
++		    !(s & GENMASK(17, 16))) {
++			dev_info(scpsys->dev, "%s: already on (LK), kept as is\n", genpd->name);
++			return 0;
++		}
++	}
++#endif
+ 	ret = scpsys_regulator_enable(pd->supply);
+ 	if (ret)
+ 		return ret;
+@@ -261,6 +353,31 @@
+ 
+ 	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_CLK_DIS_BIT);
+ 	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ISO_BIT);
++#ifdef MTK_SCPD_MT6890_NETSYS_SRAM	/* apply.py 23 */
++	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MT6890_NETSYS_SRAM)) {
++		u32 s, r = 0;
++
++		regmap_set_bits(scpsys->base, 0x378, BIT(0));		/* CKISO */
++		regmap_clear_bits(scpsys->base, 0x378, BIT(1));		/* ISOINT_B */
++		regmap_clear_bits(scpsys->base, 0x378, BIT(4));		/* SLEEP_B */
++		udelay(1);
++		regmap_clear_bits(scpsys->base, 0x378, GENMASK(17, 16));	/* SRAM_PDN */
++		r |= regmap_read_poll_timeout(scpsys->base, 0x378, s, !(s & GENMASK(25, 24)),
++					       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
++		regmap_set_bits(scpsys->base, 0x378, BIT(4));		/* SLEEP_B */
++		r |= regmap_read_poll_timeout(scpsys->base, 0x378, s, s & BIT(12),
++					       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
++		udelay(1);
++		regmap_set_bits(scpsys->base, 0x378, BIT(1));		/* ISOINT_B */
++		regmap_clear_bits(scpsys->base, 0x378, BIT(0));		/* CKISO */
++		regmap_clear_bits(scpsys->base, pd->data->ctl_offs, BIT(8));	/* NETSYS_PWR_CON SRAM_PDN */
++		regmap_read(scpsys->base, 0x378, &s);
++		if (r)
++			dev_warn(scpsys->dev, "%s: NETSYS SRAM acks missing: %#x\n", genpd->name, s);
++		else
++			dev_info(scpsys->dev, "%s: NETSYS SRAMs on (NETSYS_S_SRAM_CON %#x)\n", genpd->name, s);
++	}
++#endif
+ 	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_RST_B_BIT);
+ 
+ 	/*
+@@ -314,6 +431,10 @@
+ 	bool tmp;
+ 	int ret;
+ 
++#ifdef MTK_SCPD_MT6890_MD	/* apply.py 24 */
++	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MT6890_MD))
++		return mt6890_md_power_off(pd);
++#endif
+ 	ret = scpsys_bus_protect_enable(pd);
+ 	if (ret < 0)
+ 		return ret;
+@@ -619,6 +740,10 @@
+ 
+ static const struct of_device_id scpsys_of_match[] = {
+ 	{
++		.compatible = "mediatek,mt6890-power-controller",
++		.data = &mt6890_scpsys_data,
++	},
++	{
+ 		.compatible = "mediatek,mt6795-power-controller",
+ 		.data = &mt6795_scpsys_data,
+ 	},
+--- a/drivers/soc/mediatek/Makefile
++++ b/drivers/soc/mediatek/Makefile
+@@ -8,3 +8,9 @@
+ obj-$(CONFIG_MTK_MMSYS) += mtk-mutex.o
+ obj-$(CONFIG_MTK_SVS) += mtk-svs.o
+ obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
++obj-y += meteor2-ramlog.o
++obj-y += mtk-dvfsrc-mt6890.o
++obj-$(CONFIG_SPMI) += m2-mt6330-lp.o
++obj-$(CONFIG_SPMI) += m2-mt6330-die.o
++
++obj-$(CONFIG_SPMI) += x12-md-rails.o
+--- a/drivers/spmi/spmi-mtk-pmif.c
++++ b/drivers/spmi/spmi-mtk-pmif.c
+@@ -488,6 +488,17 @@
+ 		goto err_put_clks;
+ 	}
+ 
++	/* X12: never reconfigure an uninitialised secondary bus. */
++	if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6880-pmif-p")) {
++		if (!(pmif_readl(arb, PMIF_INIT_DONE) & 1)) {
++			err = dev_err_probe(&pdev->dev, -ENODEV,
++					    "X12-MD1: PMIF-P not initialized by firmware\n");
++			goto err_domain_remove;
++		}
++		dev_info(&pdev->dev, "X12-MD1: PMIF-P ready, SWINF %u\n",
++			 (unsigned int)arb->data->soc_chan);
++	}
++
+ 	ctrl->cmd = pmif_arb_cmd;
+ 	ctrl->read_cmd = pmif_spmi_read_cmd;
+ 	ctrl->write_cmd = pmif_spmi_write_cmd;
+--- a/drivers/thermal/mediatek/Makefile
++++ b/drivers/thermal/mediatek/Makefile
+@@ -1,2 +1,5 @@
+ obj-$(CONFIG_MTK_SOC_THERMAL)	+= auxadc_thermal.o
+ obj-$(CONFIG_MTK_LVTS_THERMAL)	+= lvts_thermal.o
++obj-$(CONFIG_THERMAL_OF) += m2_soc_temp_lvts.o m2_lvts_v5.o
++obj-$(CONFIG_SPMI) += m2_board_temp.o
++obj-$(CONFIG_MTK_ECCCI_DRIVER) += m2_md_cooling.o
+--- a/drivers/usb/mtu3/mtu3_core.c
++++ b/drivers/usb/mtu3/mtu3_core.c
+@@ -659,8 +659,20 @@
+ 
+ 	/* U2/U3 detected by HW */
+ 	mtu3_writel(mbase, U3D_DEVICE_CONF, 0);
+-	/* vbus detected by HW */
+-	mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
++	/* NEC X12 has no direct VBUS detect input at the peripheral MAC.
++	 * Match the vendor device-mode override. This does not supply VBUS.
++	 */
++	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL &&
++	    of_machine_is_compatible("mediatek,necpf") &&
++	    of_property_read_bool(mtu->dev->of_node, "mediatek,force-vbus")) {
++		mtu3_clrbits(mtu->ippc_base, SSUSB_U2_CTRL(0),
++			     SSUSB_U2_PORT_OTG_SEL);
++		mtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
++		dev_info(mtu->dev, "X12-HS: device VBUS detect override, misc bits=%#x\n",
++			 mtu3_readl(mbase, U3D_MISC_CTRL) & (VBUS_FRC_EN | VBUS_ON));
++	} else {
++		mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
++	}
+ 	/* use new QMU format when HW version >= 0x1003 */
+ 	if (mtu->gen2cp)
+ 		mtu3_writel(mbase, U3D_QFCR, ~0x0);
+--- a/include/linux/soc/mediatek/mtk_sip_svc.h
++++ b/include/linux/soc/mediatek/mtk_sip_svc.h
+@@ -25,4 +25,13 @@
+ /* IOMMU related SMC call */
+ #define MTK_SIP_KERNEL_IOMMU_CONTROL	MTK_SIP_SMC_CMD(0x514)
+ 
++
++/* CCCI/modem + PCIe SMC calls (IDs from the vendor SDK header; match stock ATF) */
++#define MTK_SIP_KERNEL_CCCI_GET_INFO \
++		MTK_SIP_SMC_CMD(0x206)
++#define MTK_SIP_KERNEL_CCCI_CONTROL \
++		MTK_SIP_SMC_CMD(0x505)
++#define MTK_SIP_PCIE_CONTROL \
++		MTK_SIP_SMC_CMD(0x522)
++
+ #endif
+--- a/scripts/dtc/include-prefixes/arm64/mediatek/Makefile
++++ b/scripts/dtc/include-prefixes/arm64/mediatek/Makefile
+@@ -90,3 +90,5 @@
+ # Device tree overlays support
+ DTC_FLAGS_mt7986a-bananapi-bpi-r3 := -@
+ DTC_FLAGS_mt7986a-bananapi-bpi-r3-mini := -@
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt6890-meteor2.dtb
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt6890-x12.dtb

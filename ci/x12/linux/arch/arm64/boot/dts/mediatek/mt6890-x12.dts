@@ -1,0 +1,2091 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * NEC Speed Wi-Fi 5G X12 (NAR02 / "necpf"), MediaTek MT6890 (T750).
+ * Derived from the AW1000 mt6890-meteor2.dts (the 6.12 backport drivers are
+ * shared SoC glue) and re-fitted to the X12 stock device tree
+ * (t750_refs/x12_boot_fdt.dtb, 710 nodes; decompiled to _x12/_lk_main.dts):
+ *   - root compatible "mediatek,necpf", "mediatek,mt6890"
+ *   - DRAM 0x40000000 / 0x1e800000 (490 MiB usable; memory@40000000)
+ *   - no eMMC: storage is parallel NAND behind nfi@11005000 (nandx, S2)
+ *   - 4 PCIe controllers / 4 PHYs (pcie0/1 Gen2 @2.5G-rate for the two NXP
+ *     9098 Wi-Fi radios, pcie2/3 Gen3), pcie0 has nxp,wifi-wake-host on pio11
+ *   - Ethernet (SoC GMAC + MT7531 switch in the stock tree) is disabled:
+ *     the X12 base unit has no RJ45 connector; its only wired network is the
+ *     official Type-C dock (a Realtek RTL8152/RTL8156 USB NIC, vendor driver
+ *     cether_rtl8152), and no dock is at hand. Wired networking is done over
+ *     the Type-C port in USB device mode (MTU3 gadget: RNDIS/NCM/ECM).
+ *   - display: dsi0 + truly nt35521 + nec-panel/nec-fb/nec-splash (S4)
+ *   - board: battery, fusb304, ptn36241g, extcon_usb, tcpc_pd, subpmic_pmu_eint
+ *
+ * LK edits this tree before starting the kernel: it fills in /memory, appends
+ * its own reserved regions (ATF, SSPM/MCUPM, modem, pstore...) to
+ * /reserved-memory (and stops with "couldn't find /reserved-memory" if the node
+ * is missing) and appends its own settings to the command line.
+ */
+
+/dts-v1/;
+
+/include/ "mt6890-x12-stock.dtsi"
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/clock/mt6890-clk.h>
+#include <dt-bindings/power/mt6890-power.h>
+#include <dt-bindings/spmi/spmi.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/thermal/thermal.h>
+#include <dt-bindings/phy/phy.h>
+
+/*
+ * Layering on top of the stock tree (mt6890-x12-stock.dtsi):
+ * the nodes below are the only stock nodes removed. Each one is either a
+ * duplicate of a driver node defined in this file (same registers) or a
+ * legacy node for hardware this tree models differently. Every other stock
+ * node/property (odm, dcm, lastbus, sleep/sleep_sram, kp, mcupm, sspm, mcucfg,
+ * modem CCIF, display, PMIC/spmi children, modem NTCs, ...) is kept verbatim so
+ * LK's set_fdt hooks, mblock, medmcu and modem argument writers see exactly
+ * the tree the stock boot image ships.
+ */
+/ {
+	/delete-node/ cpus;			/* replaced below (4x A55, stock uses cpu@001.. naming) */
+	/delete-node/ thermal-zones;		/* replaced below (6.12 zones/trips/cooling-maps) */
+	/delete-node/ gpio-keys;		/* our gpio_keys node below */
+	/delete-node/ serial@11002000;		/* -> /soc/serial@11002000 (uart0) */
+	/delete-node/ serial@11003000;		/* -> /soc/serial@11003000 (uart1) */
+	/delete-node/ serial@11004000;		/* 2nd uart port not used */
+	/delete-node/ watchdog@10007000;	/* -> /soc/watchdog@10007000 */
+	/delete-node/ usb@11201000;		/* -> /soc/usb@11201000 (mtu3 gadget) */
+	/delete-node/ usb-phy@11e30000;		/* -> /soc/tphy@11e30000 */
+	/delete-node/ syscon@10000000;		/* -> /soc/syscon@10000000 (mt6890-topckgen) */
+	/delete-node/ syscon@10001000;		/* -> /soc/syscon@10001000 (mt6890-infracfg_ao) */
+	/delete-node/ syscon@10003000;		/* -> /soc/syscon@10003000 (mt6890-pericfg) */
+	/delete-node/ syscon@1000c000;		/* -> /soc/syscon@1000c000 (mt6890-apmixedsys) */
+	/delete-node/ power-controller@10006000;/* -> /soc/syscon@10006000 (mt6890-scpsys) */
+	/delete-node/ dvfsrc@10012000;		/* -> /soc/dvfsrc@10012000 */
+	/delete-node/ lvts@1100b000;		/* -> /soc/lvts@1100b000 */
+	/delete-node/ pcie@11280000;		/* -> /soc/pci@11280000..11298000 */
+	/delete-node/ pcie@11288000;
+	/delete-node/ pcie@11290000;
+	/delete-node/ pcie@11298000;
+	/delete-node/ phy0@11e40000;		/* -> /soc/phy0..3@ (mt6880-pcie-phy) */
+	/delete-node/ phy1@11e60000;
+	/delete-node/ phy2@11e80000;
+	/delete-node/ phy3@11ea0000;
+	/delete-node/ efuse@11ec0000;		/* -> /soc/efuse@11ec0000 */
+	/delete-node/ ethernet@15100000;	/* -> /soc/ethernet@15100000 (disabled) */
+	/delete-node/ ethsys@15000000;		/* -> /soc/syscon@15000000 */
+	/delete-node/ sgmii0@10060000;		/* -> /soc/syscon@10060000 */
+	/delete-node/ sgmii1@10070000;		/* -> /soc/syscon@10070000 */
+	/delete-node/ sgmiisys@10060000;
+	/delete-node/ sgmiisys@10070000;
+	/delete-node/ sgmiiphy@11ED0000;	/* -> /soc/sgmiiphy@11ed0000 */
+	/delete-node/ sgmiiphy@11EE0000;	/* -> /soc/sgmiiphy@11ee0000 */
+	/delete-node/ security_ao@1001a000;	/* -> /soc/security_ao@1001a000 */
+	/delete-node/ infracfg_ao_mem@10002000;	/* -> /soc/infracfg_ao_mem@10002000 */
+	/delete-node/ md_ccif4@1024d000;	/* -> /soc/md_ccif4@1024d000 */
+	/delete-node/ md_ccif4@1024e000;	/* -> /soc/md_ccif4@1024e000 */
+	/delete-node/ dpmaif@10014000;		/* -> /soc/dpmaif@10014000 */
+	/delete-node/ thermal-ntc1;		/* -> /thermal-ntc1@1001c0d4 etc. */
+	/delete-node/ thermal-ntc2;
+	/delete-node/ thermal-ntc3;
+	/delete-node/ thermal-ntc4;
+};
+
+/ {
+	model = "NEC Speed Wi-Fi 5G X12 (necpf)";
+	compatible = "mediatek,necpf", "mediatek,mt6890";
+	interrupt-parent = <0x01>;
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	aliases {
+		serial0 = &uart0;
+		serial1 = &uart1;
+		pciephy0 = &pciephy0;
+		pciephy1 = &pciephy1;
+		pciephy2 = &pciephy2;
+		pciephy3 = &pciephy3;
+	};
+
+	chosen {
+		/* X12 stock bootargs (for reference):
+		 *   console=tty0 console=ttyS0,921600n1 init=/etc/preinit
+		 *   root=/dev/ubiblock0_0 rootfstype=squashfs ubi.mtd=28 loglevel=1
+		 *   androidboot.selinux=permissive androidboot.hardware=mt6890
+		 * S1 bring-up: built-in initramfs (rdinit=/init), no root=; panic=0
+		 * lets the hardware watchdog reset on a hang; clk_ignore_unused /
+		 * pd_ignore_unused keep the clocks the vendor kernel holds on.
+		 * meteor2_ramlog=<X12 stock ramoops console zone>: LK passes
+		 * ramoops.mem_address=0x42880000 mem_size=0xe0000 pmsg_size=0x10000
+		 * console_size=0x40000 (stock /proc/cmdline); the console zone is
+		 * 0x42880000 + 143*4 KiB = 0x4290f000. The ramlog console copies
+		 * printk there from the first early_param on; after the ~32 s
+		 * hardware watchdog reset LK/kedump saves it to expdb, so the next
+		 * (stock) boot can read the log as /sys/fs/pstore/console-ramoops-0. */
+		bootargs = "console=ttyS0,921600n1 earlycon=uart8250,mmio32,0x11002000 meteor2_ramlog=0x4290f000 loglevel=8 rdinit=/init x12_diag=usbssh1 x12_test=pci1 x12_md=rails2 x12_rx=pit3 x12_tx=q2 x12_ui=ui3 cma=32M@0x58000000 panic=5 clk_ignore_unused pd_ignore_unused log_buf_len=4M";
+	};
+
+	/* LK enables the MT6330 VUSB LDO before entering Linux. */
+	usb_vusb: regulator-usb-phy {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-phy";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-always-on;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* MT6890 CPU-only suspend. Keep the shared cluster powered. */
+		idle-states {
+			entry-method = "arm,psci";
+
+			cpu_sleep: cpu-sleep {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010001>;
+				local-timer-stop;
+				entry-latency-us = <50>;
+				exit-latency-us = <100>;
+				min-residency-us = <1600>;
+			};
+		};
+
+		cpu0: cpu@0 {
+			#cooling-cells = <2>;
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x00>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep>;
+			clock-frequency = <1700000000>; /* stock X12 DT: 0x65633340 */
+		};
+
+		cpu1: cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x100>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep>;
+			clock-frequency = <1700000000>;
+		};
+
+		cpu2: cpu@200 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x200>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep>;
+			clock-frequency = <1700000000>;
+		};
+
+		cpu3: cpu@300 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x300>;
+			enable-method = "psci";
+			cpu-idle-states = <&cpu_sleep>;
+			clock-frequency = <1700000000>;
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-1.0", "arm,psci-0.2";
+		method = "smc";
+	};
+
+	/* X12 stock DT has BOTH root nodes: a plain "memory" (0x3e605000) and
+	 * "memory@40000000" (0x1e800000). LK REQUIRES the node named exactly
+	 * "memory": lib/mblock/mblock.c mblock_fdt_append() does
+	 *   off = fdt_path_offset(fdt, "/memory");
+	 *   if (off < 0) { dprintf("get path /memory failed"); ASSERT(0); }
+	 * and then fdt_setprop(off, "mblock_info", ...) and rewrites its reg
+	 * from the mblock layout. Without it LK halts before jumping to the
+	 * kernel ("ASSERT FAILED at (lib/mblock/mblock.c:...)" on UART only,
+	 * panel stays on the NEC logo, no USB enumeration). Verified in
+	 * LK payload 0x84036280 (@0x84071214 "/memory"). */
+	memory {
+		device_type = "memory";
+		reg = <0x00 0x40000000 0x00 0x3e605000>;
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x00 0x40000000 0x00 0x1e800000>;
+	};
+
+	/* the stock fixed/dynamic regions, same node names (LK looks some of them
+	 * up by path); LK appends its own runtime reservations here */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* X12 stock list: mcupm_share, sspm_share, wocpu0/1 emi+data+msg
+		 * (the stock X12 tree has no medmcu_share / gps-reserve-memory) */
+		reserve-memory-mcupm_share {
+			compatible = "mediatek,reserve-memory-mcupm_share";
+			no-map;
+			size = <0x00 0x210000>;
+			alignment = <0x00 0x10000>;
+			alloc-ranges = <0x00 0x40000000 0x00 0x60000000>;
+		};
+
+		reserve-memory-sspm_share {
+			compatible = "mediatek,reserve-memory-sspm_share";
+			no-map;
+			size = <0x00 0x210000>;
+			alignment = <0x00 0x10000>;
+			alloc-ranges = <0x00 0x40000000 0x00 0x60000000>;
+		};
+
+		wocpu0_emi@50000000 {
+			compatible = "mediatek,wocpu0_emi";
+			no-map;
+			reg = <0x00 0x50000000 0x00 0x80000>;
+			shared = <0x00>;
+		};
+
+		wocpu1_emi@50040000 {
+			compatible = "mediatek,wocpu1_emi";
+			no-map;
+			reg = <0x00 0x50080000 0x00 0x80000>;
+			shared = <0x00>;
+		};
+
+		wocpu_data@50100000 {
+			compatible = "mediatek,wocpu_data";
+			no-map;
+			reg = <0x00 0x50100000 0x00 0x180000>;
+			shared = <0x01>;
+		};
+
+		wocpu0_msg@50280000 {
+			compatible = "mediatek,wocpu0_msg";
+			no-map;
+			reg = <0x00 0x50280000 0x00 0x180000>;
+		};
+
+		wocpu1_msg@50400000 {
+			compatible = "mediatek,wocpu1_msg";
+			no-map;
+			reg = <0x00 0x50400000 0x00 0x180000>;
+		};
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>,
+			     <GIC_PPI 14 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>,
+			     <GIC_PPI 11 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>,
+			     <GIC_PPI 10 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>;
+		clock-frequency = <13000000>;
+	};
+
+	/* X12 has no eMMC: storage is parallel NAND on nfi@11005000 (nandx, S2) */
+
+	clocks {
+		clk10m: clk10m {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <10000000>;
+		};
+
+		clk12m: clk12m {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <12000000>;
+		};
+
+		clk13m: clk13m {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <13000000>;
+		};
+
+		clk26m: clk26m {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <26000000>;
+			clock-output-names = "clk26m";
+		};
+
+		clk32k: clk32k {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <32768>;
+		};
+
+		ulposc: ulposc {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <260000000>;
+		};
+	};
+
+	/* the stock tree's "mediatek,clk-bring-up" node: infra bus and
+	 * modem clocks the vendor kernel switches on and keeps on
+	 * (driver: drivers/clk/mediatek/clk-bringup-mt6890.c) */
+	clk-bring-up {
+		compatible = "mediatek,clk-bring-up";
+		clocks = <&infracfg_ao CLK_IFRAO_RG_133M_CLDMA_TOP>,
+			 <&infracfg_ao CLK_IFRAO_CLDMA_BCLK>,
+			 <&infracfg_ao CLK_IFRAO_133M_MCLK_CK>,
+			 <&infracfg_ao CLK_IFRAO_66M_MCLK_CK>,
+			 <&infracfg_ao CLK_IFRAO_66M_PERI_BUS_MCLK_CK>,
+			 <&infracfg_ao CLK_IFRAO_RG_MMW_DPMAIF_TOP_CK>,
+			 <&infracfg_ao CLK_IFRAO_DPMAIF_MAIN>,
+			 <&infracfg_ao CLK_IFRAO_DEBUGSYS>,
+			 <&infracfg_ao CLK_IFRAO_AES>;
+	};
+
+	soc {
+		/* simple-bus: without it Linux never creates the devices below (first boot, 2026-12-03:
+		 * the kernel ran, but no driver bound and only lo existed) */
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		cpufreq@11bc00 {
+			compatible = "mediatek,mt6890-mcupm-cpufreq";
+			reg = <0 0x0011bc00 0 0x1400>,
+			      <0 0x0c55fba0 0 0xa0>,
+			      <0 0x0c562000 0 0x1c>;
+			reg-names = "csram", "mbox1", "doorbell";
+			mediatek,apmixedsys = <&apmixedsys>;
+		};
+
+		topckgen: syscon@10000000 {
+			compatible = "mediatek,mt6890-topckgen", "mediatek,topckgen", "syscon";
+			reg = <0x00 0x10000000 0x00 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		infracfg_ao: syscon@10001000 {
+			compatible = "mediatek,mt6890-infracfg_ao", "mediatek,infracfg_ao", "syscon";
+			reg = <0x00 0x10001000 0x00 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		/* nodes the vendor eCCCI modem driver looks up by their stock
+		 * compatibles (register maps only; stock values) */
+		infracfg_ao_mem@10002000 {
+			compatible = "mediatek,infracfg_ao_mem";
+			reg = <0x00 0x10002000 0x00 0x1000>;
+		};
+
+		security_ao@1001a000 {
+			compatible = "mediatek,security_ao";
+			reg = <0x00 0x1001a000 0x00 0x1000>;
+		};
+
+		md_ccif4@1024d000 {
+			compatible = "mediatek,md_ccif4";
+			reg = <0x00 0x1024d000 0x00 0x1000>;
+		};
+
+		md_ccif4@1024e000 {
+			compatible = "mediatek,md_ccif4";
+			reg = <0x00 0x1024e000 0x00 0x1000>;
+		};
+
+		/* modem data path (DPMAIF): stock node */
+		dpmaif: dpmaif@10014000 {
+			compatible = "mediatek,dpmaif";
+			reg = <0x00 0x10014000 0x00 0x1000>, <0x00 0x1022d000 0x00 0x1000>,
+			      <0x00 0x1022c000 0x00 0x1000>, <0x00 0x1022e000 0x00 0x1000>,
+			      <0x00 0x15b14000 0x00 0x1000>, <0x00 0x15b38000 0x00 0x1000>;
+			interrupts = <GIC_SPI 209 IRQ_TYPE_LEVEL_HIGH>;
+			mediatek,dpmaif_capability = <0x06>;
+			clocks = <&infracfg_ao CLK_IFRAO_DPMAIF_MAIN>, <&infracfg_ao CLK_IFRAO_CLDMA_BCLK>;
+			clock-names = "infra-dpmaif-clk", "infra-dpmaif-blk-clk";
+		};
+
+		pericfg: syscon@10003000 {
+			compatible = "mediatek,mt6890-pericfg", "syscon";
+			reg = <0x00 0x10003000 0x00 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		apmixedsys: syscon@1000c000 {
+			compatible = "mediatek,mt6890-apmixedsys", "mediatek,apmixed", "syscon";
+			reg = <0x00 0x1000c000 0x00 0xe00>;
+			#clock-cells = <1>;
+		};
+
+		/* TOPRGU; the stock node is "mediatek,mt6880-wdt",
+		 * "mediatek,mt6589-wdt". Mainline mtk_wdt keeps feeding it if
+		 * the bootloader left it running */
+		watchdog: watchdog@10007000 {
+			compatible = "mediatek,mt6880-wdt", "mediatek,mt6589-wdt";
+			reg = <0x00 0x10007000 0x00 0x1000>;
+		};
+
+		uart0: serial@11002000 {
+			compatible = "mediatek,mt6873-uart", "mediatek,mt6577-uart";
+			reg = <0x00 0x11002000 0x00 0x1000>;
+			interrupts = <GIC_SPI 109 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&infracfg_ao CLK_IFRAO_UART0>;
+			clock-names = "baud", "bus";
+		};
+
+		/* second UART (stock serial@11003000, pinctrl uart1_default_pinctl) */
+		uart1: serial@11003000 {
+			compatible = "mediatek,mt6873-uart", "mediatek,mt6577-uart";
+			reg = <0x00 0x11003000 0x00 0x1000>;
+			interrupts = <GIC_SPI 110 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&infracfg_ao CLK_IFRAO_UART1>;
+			clock-names = "baud", "bus";
+			pinctrl-names = "default";
+			pinctrl-0 = <&uart1_pins_default>;
+			status = "okay";
+		};
+
+		/* Vcore DVFS resource collector (driver: drivers/soc/mediatek/mtk-dvfsrc-mt6890.c). Starting Vcore DVFS is
+		 * what makes the SPM firmware take over the NETSYS clock muxes; without it they stay at 26 MHz and Ethernet
+		 * cannot work. vcore-level: software Vcore request (DVFSRC_SW_REQ bits 6:4; 2 = 650 mV, what the
+		 * vendor Ethernet driver asks for; 3 = 750 mV, where stock actually runs with its modem active). */
+		dvfsrc@10012000 {
+			compatible = "mediatek,mt6890-dvfsrc";
+			reg = <0 0x10012000 0 0x1000>;
+			mediatek,vcore-level = <3>;
+		};
+
+		/* SPM power controller. Only the four SGMII domains are
+		 * described (mainline mtk-pm-domains, MT6890 table from the
+		 * vendor kernel); each *_PHY domain is the parent of its *_TOP
+		 * domain, as in the vendor kernel. All four are switched on when
+		 * the driver probes and stay on (MTK_SCPD_ALWAYS_ON) */
+		scpsys: syscon@10006000 {
+			compatible = "mediatek,mt6890-scpsys", "mediatek,sleep", "syscon", "simple-mfd";
+			reg = <0x00 0x10006000 0x00 0x1000>;
+
+			spm: power-controller {
+				compatible = "mediatek,mt6890-power-controller";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#power-domain-cells = <1>;
+
+				/* NETSYS: the frame engine, PDMA/QDMA, GMACs
+				 * and MDIO; off when the kernel starts (the
+				 * stock kernel finds it on), every register reads
+				 * 0 until it is switched on */
+				power-domain@MT6890_POWER_DOMAIN_NETSYS {
+					reg = <MT6890_POWER_DOMAIN_NETSYS>;
+					clocks = <&topckgen CLK_TOP_NETSYS_SEL>,
+						 <&topckgen CLK_TOP_NETSYS_500M_SEL>,
+						 <&topckgen CLK_TOP_NETSYS_2X_SEL>,
+						 <&topckgen CLK_TOP_MEDSYS_SEL>;
+					clock-names = "netsys", "netsys_500m", "netsys_2x", "medsys";
+					/* bus protection registers; mainline reads this
+					 * per domain node (on the controller node it is
+					 * ignored: NULL regmap, oops on trial 14) */
+					mediatek,infracfg = <&infracfg_ao>;
+					#power-domain-cells = <0>;
+				};
+
+				/* PCIe MAC and PHY domains (Wi-Fi radios on pcie0/pcie1), as the stock tree */
+				power-domain@MT6890_POWER_DOMAIN_PEXTP_D_2LX1 {
+					reg = <MT6890_POWER_DOMAIN_PEXTP_D_2LX1>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6890_POWER_DOMAIN_PEXTP_R_2LX1 {
+					reg = <MT6890_POWER_DOMAIN_PEXTP_R_2LX1>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6890_POWER_DOMAIN_PEXTP_R_1LX2 {
+					reg = <MT6890_POWER_DOMAIN_PEXTP_R_1LX2>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6890_POWER_DOMAIN_PEXTP_D_2LX1_PHY {
+					reg = <MT6890_POWER_DOMAIN_PEXTP_D_2LX1_PHY>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6890_POWER_DOMAIN_PEXTP_R_2LX1_PHY {
+					reg = <MT6890_POWER_DOMAIN_PEXTP_R_2LX1_PHY>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6890_POWER_DOMAIN_PEXTP_R_1LX2_0P_PHY {
+					reg = <MT6890_POWER_DOMAIN_PEXTP_R_1LX2_0P_PHY>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6890_POWER_DOMAIN_PEXTP_R_1LX2_1P_PHY {
+					reg = <MT6890_POWER_DOMAIN_PEXTP_R_1LX2_1P_PHY>;
+					#power-domain-cells = <0>;
+				};
+
+				/* the modem (MD1): LK powers it and starts the modem image; the eCCCI driver
+				 * power-cycles it when ccci_mdinit starts the modem (apply.py 24) */
+				power-domain@MT6890_POWER_DOMAIN_MD1 {
+					reg = <MT6890_POWER_DOMAIN_MD1>;
+					mediatek,infracfg = <&infracfg_ao>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6890_POWER_DOMAIN_SGMII_0_PHY {
+					reg = <MT6890_POWER_DOMAIN_SGMII_0_PHY>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+
+					power-domain@MT6890_POWER_DOMAIN_SGMII_0_TOP {
+						reg = <MT6890_POWER_DOMAIN_SGMII_0_TOP>;
+						#power-domain-cells = <0>;
+					};
+				};
+
+				power-domain@MT6890_POWER_DOMAIN_SGMII_1_PHY {
+					reg = <MT6890_POWER_DOMAIN_SGMII_1_PHY>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+
+					power-domain@MT6890_POWER_DOMAIN_SGMII_1_TOP {
+						reg = <MT6890_POWER_DOMAIN_SGMII_1_TOP>;
+						#power-domain-cells = <0>;
+					};
+				};
+
+				/* USB 3.0 (MTU3) controller and PHY domains, as the AW1000 dtsi.
+				 * X12 stock: usb@11201000 power-domains <&spm 11>, which is the
+				 * MT6890_POWER_DOMAIN_SSUSB child of SSUSB_PHY. */
+				power-domain@MT6890_POWER_DOMAIN_SSUSB_PHY {
+					reg = <MT6890_POWER_DOMAIN_SSUSB_PHY>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+
+					power-domain@MT6890_POWER_DOMAIN_SSUSB {
+						reg = <MT6890_POWER_DOMAIN_SSUSB>;
+						mediatek,infracfg = <&infracfg_ao>;
+						#power-domain-cells = <0>;
+					};
+				};
+			};
+		};
+
+		ethsys: syscon@15000000 {
+			compatible = "mediatek,leopard-ethsys", "syscon";
+			reg = <0x00 0x15000000 0x00 0x1000>;
+			#clock-cells = <1>;
+			#reset-cells = <1>;
+		};
+
+		sgmiisys0: syscon@10060000 {
+			compatible = "mediatek,colgin-sgmiisys_0", "syscon";
+			reg = <0x00 0x10060000 0x00 0x1000>;
+			/* vendor property (stock DT: "2500" on both paths); kept
+			 * for reference only: mainline takes the rate from
+			 * phy-mode (2500base-x), and so does the analog init */
+			mediatek,physpeed = "2500";
+		};
+
+		sgmiisys1: syscon@10070000 {
+			compatible = "mediatek,colgin-sgmiisys_1", "syscon";
+			reg = <0x00 0x10070000 0x00 0x1000>;
+			mediatek,physpeed = "2500";
+		};
+
+		/* SGMII SerDes analog companion blocks; brought up by
+		 * mtk_sgmii_mt6890.c (vendor gen1/gen2 sequences) */
+		sgmiisys_phy0: sgmiiphy@11ed0000 {
+			compatible = "mediatek,colgin-sgmiisys_phy_0", "syscon";
+			reg = <0x00 0x11ed0000 0x00 0x1000>;
+		};
+
+		sgmiisys_phy1: sgmiiphy@11ee0000 {
+			compatible = "mediatek,colgin-sgmiisys_phy_1", "syscon";
+			reg = <0x00 0x11ee0000 0x00 0x1000>;
+		};
+
+		eth: ethernet@15100000 {
+			compatible = "mediatek,mt6890-eth", "syscon";
+			reg = <0x00 0x15100000 0x00 0x20000>;
+			/* the vendor driver's irq[0] (FE), irq[1] (TX), irq[2] (RX0),
+			 * which is mainline's legacy order; the stock node lists
+			 * five more (RX1-3, two misc, the PHY EINT) that mainline
+			 * does not use */
+			interrupt-names = "fe0", "fe1", "fe2";
+			interrupts = <GIC_SPI 393 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 394 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 402 IRQ_TYPE_LEVEL_HIGH>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&eth_mdio_pins>;
+			clocks = <&topckgen CLK_TOP_NETSYS_SEL>,
+				 <&topckgen CLK_TOP_MEDSYS_SEL>,
+				 <&topckgen CLK_TOP_NETSYS_500M_SEL>,
+				 <&topckgen CLK_TOP_NETSYS_MED_MCU_SEL>,
+				 <&topckgen CLK_TOP_NETSYS_WED_MCU_SEL>,
+				 <&topckgen CLK_TOP_NETSYS_2X_SEL>,
+				 <&topckgen CLK_TOP_SGMII_SEL>,
+				 <&topckgen CLK_TOP_SGMII_SBUS_SEL>;
+			clock-names = "net_sel", "med_sel", "net_500_sel",
+				      "med_mcu_sel", "wed_mcu_sel",
+				      "net_2x_sel", "sgmii_sel",
+				      "sgmii_sbus_sel";
+			mediatek,ethsys = <&ethsys>;
+			mediatek,sgmiisys = <&sgmiisys0 &sgmiisys1>;
+			mediatek,sgmiisys_phy = <&sgmiisys_phy0 &sgmiisys_phy1>;
+			/* makes the driver wait for the power controller, which
+			 * switches on all four SGMII domains (the switch path's is
+			 * named; the others stay on by themselves) */
+			power-domains = <&spm MT6890_POWER_DOMAIN_NETSYS>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			/* X12: no RJ45 / no MT7531 populated on the base unit -> keep the
+			 * SoC GMAC + switch out of the probe path (see header comment). */
+			status = "disabled";
+
+			/* X12 stock: BOTH MACs are 2500base-x fixed-link into the
+			 * MT7531 switch (stock ethernet@15100000 has mac@0 / mac@1
+			 * with fixed-link 2500 and an empty mdio-bus; the switch is
+			 * the stock root node gsw@0: compatible mediatek,mt753x,
+			 * portmap "llllw", reset-gpios pio66, irq pio65, port@5
+			 * sgmii fixed-link 2500). Mapping of MAC <-> switch port is
+			 * inferred (not documented in the stock DT):
+			 *   gmac0 -> port 6 (CPU), gmac1 -> port 5 (SGMII 2.5G WAN path)
+			 * Verify on hardware in S2. */
+			gmac0: mac@0 {
+				compatible = "mediatek,eth-mac";
+				reg = <0>;
+				phy-mode = "2500base-x";
+
+				fixed-link {
+					speed = <2500>;
+					full-duplex;
+					pause;
+				};
+			};
+
+			gmac1: mac@1 {
+				compatible = "mediatek,eth-mac";
+				reg = <1>;
+				phy-mode = "2500base-x";
+
+				fixed-link {
+					speed = <2500>;
+					full-duplex;
+					pause;
+				};
+			};
+
+			/* no external PHYs on this board: the MDIO bus only carries
+			 * the MT7531 (0x1f). No bus reset GPIO (stock gsw resets
+			 * the switch through reset-gpios pio66 below). */
+			mdio: mdio-bus {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				/* MT7531 switch (stock gsw@0): reset pio66, interrupt
+				 * pio65 (stock: interrupt-parent = pio, interrupts =
+				 * <0x41 IRQ_TYPE_LEVEL_HIGH>), portmap llllw:
+				 * ports 0-3 = LAN, port 4 = WAN, port 5 = SGMII 2500
+				 * (to gmac1), port 6 = CPU (to gmac0). The interrupt is
+				 * left out until the mt7530 driver side is verified. */
+				switch@1f {
+					compatible = "mediatek,mt7531";
+					reg = <0x1f>;
+					reset-gpios = <&pio 66 GPIO_ACTIVE_HIGH>;
+
+					ports {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						port@0 { reg = <0>; label = "lan0"; };
+						port@1 { reg = <1>; label = "lan1"; };
+						port@2 { reg = <2>; label = "lan2"; };
+						port@3 { reg = <3>; label = "lan3"; };
+						port@4 { reg = <4>; label = "wan"; };
+
+						/* stock gsw@0 port@5: sgmii fixed-link 2500 */
+						port@5 {
+							reg = <5>;
+							ethernet = <&gmac1>;
+							phy-mode = "2500base-x";
+
+							fixed-link {
+								speed = <2500>;
+								full-duplex;
+							};
+						};
+
+						/* CPU port */
+						port@6 {
+							reg = <6>;
+							ethernet = <&gmac0>;
+							phy-mode = "2500base-x";
+
+							fixed-link {
+								speed = <2500>;
+								full-duplex;
+								pause;
+							};
+						};
+					};
+				};
+			};
+		};
+
+		/* efuse block: the PCIe PHY driver reads RX/TX impedance
+		 * calibration from it (segment cell). */
+		/* LVTS: the SoC's on-die sensors (3 controllers, 11 sensors: CPU, GPU, DRAMC, MMSYS, modem 5G/4G/3G).
+		 * Vendor driver (ported); it arms the controllers' hardware reset (RGU) at 117 C, as stock. */
+		lvts: lvts@1100b000 {
+			compatible = "mediatek,mt6880-lvts";
+			reg = <0x00 0x1100b000 0x00 0x1000>, <0x00 0x11278000 0x00 0x1000>, <0x00 0x10001000 0x00 0x1000>;
+			interrupts = <GIC_SPI 169 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 170 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&infracfg_ao CLK_IFRAO_THERM>;
+			clock-names = "lvts_clk";
+			nvmem-cells = <&lvts_e_data1>;
+			nvmem-cell-names = "e_data1";
+			#thermal-sensor-cells = <1>;
+		};
+
+		efuse: efuse@11ec0000 {
+			/* the efuse block reads as zeros from Linux; the vendor mtk-devinfo driver (ported) serves the
+			 * cells from LK's copy in /chosen/atag,devinfo, as stock: PCIe PHY segment, LVTS calibration.
+			 * Without a provider the PCIe PHYs wait for their cell forever. */
+			compatible = "mediatek,devinfo";
+			reg = <0x00 0x11ec0000 0x00 0x10000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			efuse_segment: segment@78 {
+				reg = <0x78 0x04>;
+			};
+
+			/* LVTS calibration (9 words), as the stock tree */
+			lvts_e_data1: data1@1e0 {
+				reg = <0x1e0 0x24>;
+			};
+		};
+
+		pciephy0: phy0@11e40000 {
+			compatible = "mediatek,mt6880-pcie-phy";
+			#phy-cells = <0>;
+			power-domains = <&spm MT6890_POWER_DOMAIN_PEXTP_D_2LX1_PHY>;
+			reg = <0x00 0x11e40000 0x00 0x10000>,
+			      <0x00 0x11e50000 0x00 0x10000>;
+			reg-names = "phy-sif", "phy-ckm";
+			nvmem = <&efuse>;
+			nvmem-names = "mtk_efuse";
+			nvmem-cells = <&efuse_segment>;
+			nvmem-cell-names = "efuse_segment_cell";
+		};
+
+		pciephy1: phy1@11e60000 {
+			compatible = "mediatek,mt6880-pcie-phy";
+			#phy-cells = <0>;
+			power-domains = <&spm MT6890_POWER_DOMAIN_PEXTP_R_2LX1_PHY>;
+			reg = <0x00 0x11e60000 0x00 0x10000>,
+			      <0x00 0x11e70000 0x00 0x10000>;
+			reg-names = "phy-sif", "phy-ckm";
+			nvmem = <&efuse>;
+			nvmem-names = "mtk_efuse";
+			nvmem-cells = <&efuse_segment>;
+			nvmem-cell-names = "efuse_segment_cell";
+		};
+
+		pciephy2: phy2@11e80000 {
+			/* X12 stock: phy2 @ 11e80000, power domain 19 (R_1LX2_0P_PHY) */
+			compatible = "mediatek,mt6880-pcie-phy";
+			#phy-cells = <0>;
+			power-domains = <&spm MT6890_POWER_DOMAIN_PEXTP_R_1LX2_0P_PHY>;
+			reg = <0x00 0x11e80000 0x00 0x10000>,
+			      <0x00 0x11e90000 0x00 0x10000>;
+			reg-names = "phy-sif", "phy-ckm";
+			nvmem = <&efuse>;
+			nvmem-names = "mtk_efuse";
+			nvmem-cells = <&efuse_segment>;
+			nvmem-cell-names = "efuse_segment_cell";
+		};
+
+		pciephy3: phy3@11ea0000 {
+			/* X12 stock: phy3 @ 11ea0000, power domain 20 (R_1LX2_1P_PHY) */
+			compatible = "mediatek,mt6880-pcie-phy";
+			#phy-cells = <0>;
+			power-domains = <&spm MT6890_POWER_DOMAIN_PEXTP_R_1LX2_1P_PHY>;
+			reg = <0x00 0x11ea0000 0x00 0x10000>,
+			      <0x00 0x11eb0000 0x00 0x10000>;
+			reg-names = "phy-sif", "phy-ckm";
+			nvmem = <&efuse>;
+			nvmem-names = "mtk_efuse";
+			nvmem-cells = <&efuse_segment>;
+			nvmem-cell-names = "efuse_segment_cell";
+		};
+
+		/* four PCIe hosts on X12 (stock pcie@11280000/11288000/11290000/11298000);
+		 * pcie0 carries the 256MB 32-bit window at 0x30000000, the other three
+		 * 64MB windows at 0xc0000000/0xc4000000/0xc8000000; the two NXP 9098
+		 * radios sit on pcie0/pcie1 (Gen2), pcie2/pcie3 are Gen3. */
+		/* pcie0 carries
+		 * the 256MB 32-bit window at 0x30000000, pcie1/pcie2 64MB
+		 * windows; power domains as the stock tree (LK leaves only
+		 * D_2LX1 on; stock powers R_2LX1 for the second radio). */
+		pcie0: pci@11280000 {
+			compatible = "mediatek,mt6880-pcie";
+			reg = <0x00 0x11280000 0x00 0x2000>;
+			reg-names = "pcie-mac";
+			linux,pci-domain = <0>;
+			/* PCI bus type for the ranges parser (else the memory window is rejected: "err") */
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			interrupts = <GIC_SPI 325 IRQ_TYPE_LEVEL_HIGH>;
+			bus-range = <0x00 0xff>;
+			ranges = <0x82000000 0x00 0x00000000 0x00 0x30000000 0x00 0x10000000>;
+			clocks = <&infracfg_ao CLK_IFRAO_PCIE_TL_26M>,
+				 <&infracfg_ao CLK_IFRAO_PCIE_TL_96M>,
+				 <&infracfg_ao CLK_IFRAO_PCIE_TL_32K>,
+				 <&infracfg_ao CLK_IFRAO_PCIE_PERI_26M>,
+				 <&infracfg_ao CLK_IFRAO_RG_133M_PCIE_P0>;
+			phys = <&pciephy0>;
+			phy-names = "pcie-phy";
+			power-domains = <&spm MT6890_POWER_DOMAIN_PEXTP_D_2LX1>;
+			max-link-speed = <2>;
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc0 0>,
+					<0 0 0 2 &pcie_intc0 1>,
+					<0 0 0 3 &pcie_intc0 2>,
+					<0 0 0 4 &pcie_intc0 3>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&pcie0_pins_default>;
+
+			/* X12 stock: nxp,wifi-wake-host on pio11, host-wake to the 9098 */
+			wifi_wake_host {
+				compatible = "nxp,wifi-wake-host";
+				interrupt-parent = <&pio>;
+				interrupts = <11 IRQ_TYPE_EDGE_FALLING>;
+				interrupt-names = "host-wake";
+			};
+
+			pcie_intc0: legacy-interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+		};
+
+		pcie1: pci@11288000 {
+			compatible = "mediatek,mt6880-pcie";
+			reg = <0x00 0x11288000 0x00 0x2000>;
+			reg-names = "pcie-mac";
+			linux,pci-domain = <1>;
+			/* PCI bus type for the ranges parser (else the memory window is rejected: "err") */
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			interrupts = <GIC_SPI 105 IRQ_TYPE_LEVEL_HIGH>;
+			bus-range = <0x00 0xff>;
+			ranges = <0x82000000 0x00 0x00000000 0x00 0xc0000000 0x00 0x4000000>;
+			clocks = <&infracfg_ao CLK_IFRAO_PCIE_TL_26M>,
+				 <&infracfg_ao CLK_IFRAO_PCIE_TL_96M>,
+				 <&infracfg_ao CLK_IFRAO_PCIE_TL_32K>,
+				 <&infracfg_ao CLK_IFRAO_RG_133M_PCIE_P1>,
+				 <&infracfg_ao CLK_IFRAO_RG_PCIE_PERI_26M_P1>;
+			phys = <&pciephy1>;
+			phy-names = "pcie-phy";
+			power-domains = <&spm MT6890_POWER_DOMAIN_PEXTP_R_2LX1>;
+			max-link-speed = <2>;
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc1 0>,
+					<0 0 0 2 &pcie_intc1 1>,
+					<0 0 0 3 &pcie_intc1 2>,
+					<0 0 0 4 &pcie_intc1 3>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&pcie1_pins_default>;
+
+			pcie_intc1: legacy-interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+		};
+
+		/* pcie2 is the Gen3-capable port in the stock DT (X12: present) */
+		pcie2: pci@11290000 {
+			compatible = "mediatek,mt6880-pcie";
+			reg = <0x00 0x11290000 0x00 0x2000>;
+			reg-names = "pcie-mac";
+			linux,pci-domain = <2>;
+			/* PCI bus type for the ranges parser (else the memory window is rejected: "err") */
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			interrupts = <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>;
+			bus-range = <0x00 0xff>;
+			ranges = <0x82000000 0x00 0x00000000 0x00 0xc4000000 0x00 0x4000000>;
+			clocks = <&infracfg_ao CLK_IFRAO_PCIE_TL_26M>,
+				 <&infracfg_ao CLK_IFRAO_PCIE_TL_96M>,
+				 <&infracfg_ao CLK_IFRAO_PCIE_TL_32K>,
+				 <&infracfg_ao CLK_IFRAO_RG_133M_PCIE_P2>,
+				 <&infracfg_ao CLK_IFRAO_RG_PCIE_PERI_26M_P2>;
+			phys = <&pciephy2>;
+			phy-names = "pcie-phy";
+			power-domains = <&spm MT6890_POWER_DOMAIN_PEXTP_R_1LX2>;
+			max-link-speed = <3>;
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc2 0>,
+					<0 0 0 2 &pcie_intc2 1>,
+					<0 0 0 3 &pcie_intc2 2>,
+					<0 0 0 4 &pcie_intc2 3>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&pcie2_pins_default>;
+
+			pcie_intc2: legacy-interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+		};
+
+		pcie3: pci@11298000 {
+			compatible = "mediatek,mt6880-pcie";
+			reg = <0x00 0x11298000 0x00 0x2000>;
+			reg-names = "pcie-mac";
+			linux,pci-domain = <3>;
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			interrupts = <GIC_SPI 107 IRQ_TYPE_LEVEL_HIGH>;
+			bus-range = <0x00 0xff>;
+			ranges = <0x82000000 0x00 0x00000000 0x00 0xc8000000 0x00 0x4000000>;
+			clocks = <&infracfg_ao CLK_IFRAO_PCIE_TL_26M>,
+				 <&infracfg_ao CLK_IFRAO_PCIE_TL_96M>,
+				 <&infracfg_ao CLK_IFRAO_PCIE_TL_32K>,
+				 <&infracfg_ao CLK_IFRAO_RG_133M_PCIE_P3>,
+				 <&infracfg_ao CLK_IFRAO_RG_PCIE_PERI_26M_P3>;
+			phys = <&pciephy3>;
+			phy-names = "pcie-phy";
+			power-domains = <&spm MT6890_POWER_DOMAIN_PEXTP_R_1LX2>;
+			max-link-speed = <3>;
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc3 0>,
+					<0 0 0 2 &pcie_intc3 1>,
+					<0 0 0 3 &pcie_intc3 2>,
+					<0 0 0 4 &pcie_intc3 3>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&pcie3_pins_default>;
+
+			pcie_intc3: legacy-interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+		};
+
+		/* USB 3.0 dual-role controller (stock X12 usb@11201000 "mediatek,mtu3",
+		 * otg, phys <&usb2-phy0 PHY_TYPE_USB2> <&usb3-phy0 PHY_TYPE_USB3>,
+		 * clocks infracfg 132/73, GIC_SPI 96/97, power domain SSUSB(11)).
+		 * Bring-up target = Type-C USB network sharing: the controller runs in
+		 * peripheral mode (dr_mode = "peripheral") and userspace configures a
+		 * gadget (RNDIS/NCM/ECM) through configfs. The stock fusb304/ptn36241g
+		 * Type-C mux drivers are vendor-only and not modelled here yet. */
+		usb: usb@11201000 {
+			compatible = "mediatek,mtu3";
+			reg = <0x00 0x11201000 0x00 0x2e00>,
+			      <0x00 0x11203e00 0x00 0x100>;
+			reg-names = "mac", "ippc";
+			interrupts = <GIC_SPI 96 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&infracfg_ao CLK_IFRAO_SSUSB>,
+				 <&infracfg_ao CLK_IFRAO_SSUSB_XHCI>;
+			clock-names = "sys_ck", "ref_ck";
+			power-domains = <&spm MT6890_POWER_DOMAIN_SSUSB>;
+			phys = <&u2port0 PHY_TYPE_USB2>;
+			vusb33-supply = <&usb_vusb>;
+			dr_mode = "peripheral";
+			maximum-speed = "high-speed";
+			mediatek,force-vbus;
+			mediatek,u3p-dis-msk = <1>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
+
+			usb_hub: usb@11200000 {
+				compatible = "mediatek,mtk-xhci";
+				reg = <0x00 0x11200000 0x00 0x1000>;
+				reg-names = "mac";
+				interrupts = <GIC_SPI 97 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&clk26m>;
+				clock-names = "sys_ck";
+				vusb33-supply = <&usb_vusb>;
+			};
+		};
+
+		/* USB PHY (stock X12 usb-phy@11e30000, usb2-phy0@11e30000 /
+		 * usb3-phy0@11e30700). The stock nvmem eye/impedance cells are left
+		 * out for now; fixed drive values as in the AW1000 dtsi. */
+		tphy: tphy@11e30000 {
+			compatible = "mediatek,generic-tphy-v2";
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges = <0 0x11e30000 0 0x11e30000 0 0x1000>;
+
+			u2port0: usb-phy@11e30000 {
+				reg = <0 0x11e30000 0 0x700>;
+				clocks = <&clk26m>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+				mediatek,eye-vrt = <4>;
+				mediatek,eye-term = <4>;
+				mediatek,discth = <9>;
+			};
+
+			u3port0: usb-phy@11e30700 {
+				reg = <0 0x11e30700 0 0x900>;
+				clocks = <&clk26m>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+			};
+		};
+	};
+
+	/*
+	 * Nodes LK itself looks up in the KERNEL's device tree before it starts
+	 * the kernel (found by reading LK's boot path: set_fdt hooks, the
+	 * medmcu loader, the modem argument writer, mt_boot.c asserts). The
+	 * stock tree has all of them at the root; this tree had none, and every
+	 * 6.12 trial died inside LK before the kernel's first instruction.
+	 * Copied from the stock tree without stock phandles (no clocks, power
+	 * domains or PMIC children); no 6.12 driver binds them (mddriver only
+	 * matches the vendor eCCCI stack, which the netboot profile leaves out).
+	 */
+	dramc@10230000 {
+		compatible = "mediatek,mt6880-dramc", "mediatek,common-dramc";
+		reg = <0x00 0x10230000 0x00 0x2000>, <0x00 0x10240000 0x00 0x2000>,
+		      <0x00 0x10234000 0x00 0x1000>, <0x00 0x10244000 0x00 0x1000>,
+		      <0x00 0x10238000 0x00 0x2000>, <0x00 0x10248000 0x00 0x2000>,
+		      <0x00 0x10236000 0x00 0x1000>, <0x00 0x10246000 0x00 0x1000>,
+		      <0x00 0x10006000 0x00 0x1000>;
+		mr4_version = <0x01>;
+		mr4_rg = <0x90 0xffff 0x00>;
+		fmeter_version = <0x01>;
+		crystal_freq = <0x34>;
+		pll_id = <0x50c 0x100 0x08>;
+		shu_lv = <0x50c 0x30000 0x10>;
+		shu_of = <0x700>;
+		sdmpcw = <0x704 0xffff0000 0x10 0x724 0xffff0000 0x10>;
+		prediv = <0x708 0xc0000 0x12 0x728 0xc0000 0x12>;
+		posdiv = <0x708 0x07 0x00 0x728 0x07 0x00>;
+		ckdiv4 = <0x874 0x04 0x02 0x874 0x04 0x02>;
+		pll_md = <0x744 0x100 0x08 0x744 0x100 0x08>;
+		cldiv2 = <0x8b4 0x02 0x01 0x8b4 0x02 0x01>;
+		fbksel = <0x70c 0x40 0x06 0x70c 0x40 0x06>;
+		dqopen = <0x870 0x100000 0x14 0x870 0x100000 0x14>;
+	};
+
+	/* name without unit address, as in the stock tree: LK's modem arg
+	 * writer does fdt_path_offset("/mddriver") (then "/soc/mddriver") */
+	mddriver {
+		compatible = "mediatek,mddriver";
+		mediatek,mdhif_type = <0x02>;
+		mediatek,md_id = <0x00>;
+		mediatek,cldma_capability = <0x02>;
+		reg = <0x00 0x10209000 0x00 0x1000>, <0x00 0x1020a000 0x00 0x1000>;
+		interrupts = <GIC_SPI 194 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 195 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 78 IRQ_TYPE_EDGE_RISING>;
+		/* stock CCIF clocks and the MD1 power domain (the driver power-cycles
+		 * the modem through runtime PM when ccci_mdinit starts it) */
+		power-domains = <&spm MT6890_POWER_DOMAIN_MD1>;
+		clocks = <&infracfg_ao CLK_IFRAO_CCIF_AP>, <&infracfg_ao CLK_IFRAO_CCIF_MD>,
+			 <&infracfg_ao CLK_IFRAO_CCIF1_AP>, <&infracfg_ao CLK_IFRAO_CCIF1_MD>,
+			 <&infracfg_ao CLK_IFRAO_CCIF2_AP>, <&infracfg_ao CLK_IFRAO_CCIF2_MD>,
+			 <&infracfg_ao CLK_IFRAO_CCIF4_MD>;
+		clock-names = "infra-ccif-ap", "infra-ccif-md", "infra-ccif1-ap", "infra-ccif1-md",
+			      "infra-ccif2-ap", "infra-ccif2-md", "infra-ccif4-md";
+	};
+
+	/* SIM and band-detect pins for the modem (stock node; <&pio pin 0>) */
+	gpio_usage_mapping {
+		compatible = "mediatek,gpio_usage_mapping";
+		GPIO_SIM1_HOT_PLUG = <&pio 83 0>;
+		GPIO_SIM2_HOT_PLUG = <&pio 84 0>;
+		GPIO_SIM1_SIO = <&pio 85 0>;
+		GPIO_SIM1_SRST = <&pio 86 0>;
+		GPIO_SIM1_SCLK = <&pio 87 0>;
+		GPIO_SIM2_SCLK = <&pio 88 0>;
+		GPIO_SIM2_SRST = <&pio 89 0>;
+		GPIO_SIM2_SIO = <&pio 90 0>;
+		GPIO_FDD_BAND_SUPPORT_DETECT_1ST_PIN = <&pio 142 0>;
+		GPIO_FDD_BAND_SUPPORT_DETECT_2ND_PIN = <&pio 143 0>;
+		GPIO_FDD_BAND_SUPPORT_DETECT_3RD_PIN = <&pio 151 0>;
+		GPIO_FDD_BAND_SUPPORT_DETECT_4TH_PIN = <&pio 163 0>;
+	};
+
+	/* MED engine MCU: full copy of the stock node. LK's medmcu loader
+	 * (platform/mediatek/common/medmcu) looks this node up and only then
+	 * stages the MEDMCU firmware and the medhw-gc0/1/2 microcode for the
+	 * NETSYS datapath (stock boot log: "load medmcu", MEDMCU-reserved at
+	 * 0x9ff00000); with the earlier minimal stub it skipped the load. No
+	 * 6.12 driver binds it. */
+	medmcu@15f00000 {
+		compatible = "mediatek,medmcu";
+		status = "okay";
+		reg = <0x00 0x15d00000 0x00 0x20000>, <0x00 0x15f24000 0x00 0x1000>,
+		      <0x00 0x15f21000 0x00 0x1000>, <0x00 0x15f30000 0x00 0x1000>,
+		      <0x00 0x15f40000 0x00 0x1000>, <0x00 0x15f52000 0x00 0x1000>,
+		      <0x00 0x15f60000 0x00 0x40000>, <0x00 0x15fa5000 0x00 0x04>,
+		      <0x00 0x15ffb000 0x00 0x100>, <0x00 0x15ffb100 0x00 0x04>,
+		      <0x00 0x15ffb10c 0x00 0x04>, <0x00 0x15fa5020 0x00 0x04>,
+		      <0x00 0x15ffc000 0x00 0x100>, <0x00 0x15ffc100 0x00 0x04>,
+		      <0x00 0x15ffc10c 0x00 0x04>, <0x00 0x15fa5024 0x00 0x04>,
+		      <0x00 0x15ffd000 0x00 0x100>, <0x00 0x15ffd100 0x00 0x04>,
+		      <0x00 0x15ffd10c 0x00 0x04>, <0x00 0x15fa5028 0x00 0x04>,
+		      <0x00 0x15ffe000 0x00 0x100>, <0x00 0x15ffe100 0x00 0x04>,
+		      <0x00 0x15ffe10c 0x00 0x04>, <0x00 0x15fa502c 0x00 0x04>,
+		      <0x00 0x15fff000 0x00 0x100>, <0x00 0x15fff100 0x00 0x04>,
+		      <0x00 0x15fff10c 0x00 0x04>, <0x00 0x15fa5030 0x00 0x04>;
+		reg-names = "scp_sram_base", "scp_cfgreg", "scp_clkreg", "scp_cfgreg_core0",
+			    "scp_cfgreg_core1", "scp_bus_tracker", "scp_l1creg", "scp_cfgreg_sec",
+			    "mbox0_base", "mbox0_set", "mbox0_clr", "mbox0_init",
+			    "mbox1_base", "mbox1_set", "mbox1_clr", "mbox1_init",
+			    "mbox2_base", "mbox2_set", "mbox2_clr", "mbox2_init",
+			    "mbox3_base", "mbox3_set", "mbox3_clr", "mbox3_init",
+			    "mbox4_base", "mbox4_set", "mbox4_clr", "mbox4_init";
+		interrupts = <GIC_SPI 420 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 421 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 422 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 423 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 424 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "mbox0", "mbox1", "mbox2", "mbox3", "mbox4";
+		core_0 = "enable";
+		scp_sramSize = <0x20000>;
+	};
+
+	/* PMIC bus (PMIF-M + SPMI master). The register layout is the same as mainline's mt8195 one (all PMIF registers
+	 * compared with the vendor's mt6880 table); the driver only takes clocks and uses the AP software channel 2,
+	 * as the vendor does (ap_swinf_no = 2). MT6330 at SID 4 (stock regmap 0-04) */
+	spmi@10026000 {
+		compatible = "mediatek,mt8195-spmi";
+		reg = <0x00 0x10026000 0x00 0x8f0>, <0x00 0x10029000 0x00 0x110>;
+		reg-names = "pmif", "spmimst";
+		clocks = <&infracfg_ao CLK_IFRAO_PMIC_AP_SET>, <&infracfg_ao CLK_IFRAO_PMIC_TMR_SET>,
+			 <&topckgen CLK_TOP_SPMI_M_MST_SEL>;
+		clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		/* Merge with the stock SID 4 node. Do not copy another board's
+		 * low-power settings or turn on its auxiliary ADC. */
+		mt6330: mt6330 {
+			compatible = "mediatek,mt6330", "telstra,meteor2-mt6330-lp";
+		};
+
+	};
+
+	gpio@10005000 {
+		compatible = "mediatek,gpio";
+		reg = <0x00 0x10005000 0x00 0x1000>;
+	};
+
+	/* set_fdt_emi_info: "/soc/emicen" or "/emicen", "/emimpu", "/emiisu" */
+	emicen@10219000 {
+		compatible = "mediatek,mt6880-emicen", "mediatek,common-emicen";
+		reg = <0x00 0x10219000 0x00 0x1000>;
+	};
+
+	emimpu@10226000 {
+		compatible = "mediatek,mt6880-emimpu", "mediatek,common-emimpu";
+		reg = <0x00 0x10226000 0x00 0x1000>;
+		region_cnt = <0x20>;
+		domain_cnt = <0x10>;
+		addr_align = <0x10>;
+		ap_region = <0x1f>;
+		ctrl_intf = <0x01>;
+		slverr = <0x00>;
+	};
+
+	emiisu {
+		compatible = "mediatek,mt6880-emiisu", "mediatek,common-emiisu";
+		ctrl_intf = <0x01>;
+	};
+
+	/* mrdump_key_fdt_init: the node with compatible "mediatek, mrdump_ext_rst-eint" */
+	mrdump_ext_rst {
+		compatible = "mediatek, mrdump_ext_rst-eint";
+		mode = "IRQ";
+		debounce = <0x7d000>;
+	};
+
+	i2c_common {
+		compatible = "mediatek,i2c_common";
+		dma_support = [03];
+		idvfs = [01];
+		set_dt_div = [01];
+		check_max_freq = [01];
+		ver = [02];
+		set_ltiming = [01];
+		ext_time_config = [18 01];
+	};
+	/* front lights and buttons, as the stock tree (GPIO; lights active high, buttons active low). The test system's
+	 * /modem.sh drives the lights (as image 8's telstra-leds) and reads the buttons. */
+	/* Front lights and buttons, as the stock X12 tree (GPIO; lights active high, buttons active low).
+	 * Stock labels "led9501:red:gpio" .. "led9506:green:gpio" on pio 0xd1..0xd5. */
+	gpio_leds: gpio_leds {
+		compatible = "gpio-leds";
+		led0 {
+			label = "led9501:red:gpio";
+			gpios = <&pio 0xd1 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "none";
+			default-state = "off";
+		};
+		led1 {
+			label = "led9502:red:gpio";
+			gpios = <&pio 0xd2 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "none";
+			default-state = "off";
+		};
+		led2 {
+			label = "led9504:green:gpio";
+			gpios = <&pio 0xd3 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "none";
+			default-state = "off";
+		};
+		led3 {
+			label = "led9505:red:gpio";
+			gpios = <&pio 0xd4 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "none";
+			default-state = "off";
+		};
+		led4 {
+			label = "led9506:green:gpio";
+			gpios = <&pio 0xd5 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "none";
+			default-state = "off";
+		};
+	};
+
+	/* Stock X12 buttons: pio6 "Modem RF" (code 0xa9) and pio7 "GPS" (code 0xf6), both active low. */
+	gpio_keys: gpio_keys {
+		compatible = "gpio-keys";
+		button0 {
+			label = "Modem RF";
+			gpios = <&pio 0x06 GPIO_ACTIVE_LOW>;
+			linux,code = <0xa9>;
+		};
+		button1 {
+			label = "GPS";
+			gpios = <&pio 0x07 GPIO_ACTIVE_LOW>;
+			linux,code = <0xf6>;
+		};
+	};
+
+	/* modem coolers (stock): per power amplifier a TX duty-cycle limit (MUTT levels) and data off ("no-ims"),
+	 * sent to the modem's thermal management over CCCI. PA1 = LTE, PA2 = NR. */
+	md_cooler_mutt: mutt {
+		compatible = "mediatek,mt6297-md-cooler-mutt";
+		mutt_pa1: mutt-pa1 { id = <0>; #cooling-cells = <2>; };
+		mutt_pa1_no_ims: mutt-pa1-no-ims { id = <0>; #cooling-cells = <2>; };
+		mutt_pa2: mutt-pa2 { id = <1>; #cooling-cells = <2>; };
+		mutt_pa2_no_ims: mutt-pa2-no-ims { id = <1>; #cooling-cells = <2>; };
+	};
+
+	/* the secure firmware's random numbers (stock): credited, so the kernel's generator is ready at boot */
+	hwrng {
+		compatible = "mediatek,mt67xx-rng";
+	};
+
+	/* SIM hot-plug EINT attributes, handed to the modem by the CCCI RPC port (get_dtsi_eint_node finds it by name
+	 * anywhere in the tree). Stock had it inside the SPMI node, where the 6.12 SPMI core rejects it (no reg). */
+	md1_sim1_hot_plug_eint {
+		compatible = "mediatek,md1_sim1_hot_plug_eint-eint";
+		debounce = <0x00 0x1e8480>;
+		dedicated = <0x00 0x00>;
+		src_pin = <0x00 0x01>;
+		sockettype = <0x00 0x00>;
+	};
+
+	/* Board NTCs (stock): PMIC AUXADC results mirrored in the AP's TIA registers; temperature table as stock
+	 * (pairs of m-degC, ohm). Calibrated from the PMIC efuse over SPMI (pmic_auxadc = the MT6330). */
+	tboard_thermistor1: thermal-ntc1@1001c0d4 {	/* SoC/DRAM */
+		compatible = "mediatek,mt6880-board-ntc";
+		#thermal-sensor-cells = <0>;
+		reg = <0x00 0x1001c0d4 0x00 0x04>;
+		pmic_auxadc = <&mt6330>;
+		temperature-lookup-table = <
+				0xffff63c0 0x43183f 0xffff67a8 0x3e73ca 0xffff6b90 0x3a2985 0xffff6f78 0x363205
+				0xffff7360 0x328684 0xffff7748 0x2f20d7 0xffff7b30 0x2bfb5c 0xffff7f18 0x2910ee
+				0xffff8300 0x265cd9 0xffff86e8 0x23dad2 0xffff8ad0 0x2186e9 0xffff8eb8 0x1f5d86
+				0xffff92a0 0x1d5b5c 0xffff9688 0x1b7d65 0xffff9a70 0x19c0dd 0xffff9e58 0x182339
+				0xffffa240 0x16a15c 0xffffa628 0x153a09 0xffffaa10 0x13eb45 0xffffadf8 0x12b33b
+				0xffffb1e0 0x11903d 0xffffb5c8 0x1080bf 0xffffb9b0 0xf8355 0xffffbd98 0xe96b0
+				0xffffc180 0xdb999 0xffffc568 0xceaf3 0xffffc950 0xc29b7 0xffffcd38 0xb74f2
+				0xffffd120 0xacbc4 0xffffd508 0xa2d5c 0xffffd8f0 0x998fc 0xffffdcd8 0x90dbe
+				0xffffe0c0 0x88b3b 0xffffe4a8 0x810da 0xffffe890 0x79e0c 0xffffec78 0x73250
+				0xfffff060 0x6cd4c 0xfffff448 0x66e68 0xfffff830 0x6153c 0xfffffc18 0x5c169
+				0x00 0x57294 0x3e8 0x52856 0x7d0 0x4e27a 0xbb8 0x4a0b7
+				0xfa0 0x462ca 0x1388 0x42874 0x1770 0x3f17a 0x1b58 0x3bda8
+				0x1f40 0x38cc9 0x2328 0x35eaf 0x2710 0x3332e 0x2af8 0x30a1c
+				0x2ee0 0x2e354 0x32c8 0x2beb2 0x36b0 0x29c13 0x3a98 0x27b5b
+				0x3e80 0x25c66 0x4268 0x23f20 0x4650 0x2236e 0x4a38 0x20938
+				0x4e20 0x1f068 0x5208 0x1d8ea 0x55f0 0x1c2a8 0x59d8 0x1ad92
+				0x5dc0 0x19994 0x61a8 0x186a0 0x6590 0x174a6 0x6978 0x16398
+				0x6d60 0x15369 0x7148 0x1440c 0x7530 0x13576 0x7918 0x1279b
+				0x7d00 0x11a72 0x80e8 0x10df0 0x84d0 0x1020d 0x88b8 0xf6bf
+				0x8ca0 0xebff 0x9088 0xe1c5 0x9470 0xd80a 0x9858 0xcec6
+				0x9c40 0xc5f5 0xa028 0xbd90 0xa410 0xb592 0xa7f8 0xadf5
+				0xabe0 0xa6b3 0xafc8 0x9fc8 0xb3b0 0x992d 0xb798 0x92e1
+				0xbb80 0x8cdf 0xbf68 0x8723 0xc350 0x81ab 0xc738 0x7c73
+				0xcb20 0x7778 0xcf08 0x72b6 0xd2f0 0x6e2b 0xd6d8 0x69d3
+				0xdac0 0x65ac 0xdea8 0x61b5 0xe290 0x5dea 0xe678 0x5a49
+				0xea60 0x56d0 0xee48 0x537e 0xf230 0x5050 0xf618 0x4d46
+				0xfa00 0x4a5c 0xfde8 0x4792 0x101d0 0x44e8 0x105b8 0x425a
+				0x109a0 0x3fe8 0x10d88 0x3d8f 0x11170 0x3b50 0x11558 0x3927
+				0x11940 0x3714 0x11d28 0x3517 0x12110 0x332f 0x124f8 0x315b
+				0x128e0 0x2f9b 0x12cc8 0x2dec 0x130b0 0x2c4f 0x13498 0x2ac2
+				0x13880 0x2945 0x13c68 0x27d7 0x14050 0x2677 0x14438 0x2525
+				0x14820 0x23e0 0x14c08 0x22a8 0x14ff0 0x217c 0x153d8 0x205b
+				0x157c0 0x1f45 0x15ba8 0x1e3a 0x15f90 0x1d39 0x16378 0x1c42
+				0x16760 0x1b55 0x16b48 0x1a71 0x16f30 0x1994 0x17318 0x18c1
+				0x17700 0x17f4 0x17ae8 0x172e 0x17ed0 0x1670 0x182b8 0x15b9
+				0x186a0 0x1508 0x18a88 0x145e 0x18e70 0x13bb 0x19258 0x131d
+				0x19640 0x1285 0x19a28 0x11f2 0x19e10 0x1165 0x1a1f8 0x10dc
+				0x1a5e0 0x1058 0x1a9c8 0xfd9 0x1adb0 0xf5e 0x1b198 0xee8
+				0x1b580 0xe75 0x1b968 0xe07 0x1bd50 0xd9c 0x1c138 0xd34
+				0x1c520 0xcd1 0x1c908 0xc71 0x1ccf0 0xc15 0x1d0d8 0xbbb
+				0x1d4c0 0xb64 0x1d8a8 0xb10 0x1dc90 0xabf 0x1e078 0xa70
+				0x1e460 0xa24 0x1e848 0x9da
+		>;
+	};
+
+	tboard_thermistor2: thermal-ntc2@1001c0d8 {	/* NR PA */
+		compatible = "mediatek,mt6880-board-ntc";
+		#thermal-sensor-cells = <0>;
+		reg = <0x00 0x1001c0d8 0x00 0x04>;
+		pmic_auxadc = <&mt6330>;
+		temperature-lookup-table = <
+				0xffff63c0 0x43183f 0xffff67a8 0x3e73ca 0xffff6b90 0x3a2985 0xffff6f78 0x363205
+				0xffff7360 0x328684 0xffff7748 0x2f20d7 0xffff7b30 0x2bfb5c 0xffff7f18 0x2910ee
+				0xffff8300 0x265cd9 0xffff86e8 0x23dad2 0xffff8ad0 0x2186e9 0xffff8eb8 0x1f5d86
+				0xffff92a0 0x1d5b5c 0xffff9688 0x1b7d65 0xffff9a70 0x19c0dd 0xffff9e58 0x182339
+				0xffffa240 0x16a15c 0xffffa628 0x153a09 0xffffaa10 0x13eb45 0xffffadf8 0x12b33b
+				0xffffb1e0 0x11903d 0xffffb5c8 0x1080bf 0xffffb9b0 0xf8355 0xffffbd98 0xe96b0
+				0xffffc180 0xdb999 0xffffc568 0xceaf3 0xffffc950 0xc29b7 0xffffcd38 0xb74f2
+				0xffffd120 0xacbc4 0xffffd508 0xa2d5c 0xffffd8f0 0x998fc 0xffffdcd8 0x90dbe
+				0xffffe0c0 0x88b3b 0xffffe4a8 0x810da 0xffffe890 0x79e0c 0xffffec78 0x73250
+				0xfffff060 0x6cd4c 0xfffff448 0x66e68 0xfffff830 0x6153c 0xfffffc18 0x5c169
+				0x00 0x57294 0x3e8 0x52856 0x7d0 0x4e27a 0xbb8 0x4a0b7
+				0xfa0 0x462ca 0x1388 0x42874 0x1770 0x3f17a 0x1b58 0x3bda8
+				0x1f40 0x38cc9 0x2328 0x35eaf 0x2710 0x3332e 0x2af8 0x30a1c
+				0x2ee0 0x2e354 0x32c8 0x2beb2 0x36b0 0x29c13 0x3a98 0x27b5b
+				0x3e80 0x25c66 0x4268 0x23f20 0x4650 0x2236e 0x4a38 0x20938
+				0x4e20 0x1f068 0x5208 0x1d8ea 0x55f0 0x1c2a8 0x59d8 0x1ad92
+				0x5dc0 0x19994 0x61a8 0x186a0 0x6590 0x174a6 0x6978 0x16398
+				0x6d60 0x15369 0x7148 0x1440c 0x7530 0x13576 0x7918 0x1279b
+				0x7d00 0x11a72 0x80e8 0x10df0 0x84d0 0x1020d 0x88b8 0xf6bf
+				0x8ca0 0xebff 0x9088 0xe1c5 0x9470 0xd80a 0x9858 0xcec6
+				0x9c40 0xc5f5 0xa028 0xbd90 0xa410 0xb592 0xa7f8 0xadf5
+				0xabe0 0xa6b3 0xafc8 0x9fc8 0xb3b0 0x992d 0xb798 0x92e1
+				0xbb80 0x8cdf 0xbf68 0x8723 0xc350 0x81ab 0xc738 0x7c73
+				0xcb20 0x7778 0xcf08 0x72b6 0xd2f0 0x6e2b 0xd6d8 0x69d3
+				0xdac0 0x65ac 0xdea8 0x61b5 0xe290 0x5dea 0xe678 0x5a49
+				0xea60 0x56d0 0xee48 0x537e 0xf230 0x5050 0xf618 0x4d46
+				0xfa00 0x4a5c 0xfde8 0x4792 0x101d0 0x44e8 0x105b8 0x425a
+				0x109a0 0x3fe8 0x10d88 0x3d8f 0x11170 0x3b50 0x11558 0x3927
+				0x11940 0x3714 0x11d28 0x3517 0x12110 0x332f 0x124f8 0x315b
+				0x128e0 0x2f9b 0x12cc8 0x2dec 0x130b0 0x2c4f 0x13498 0x2ac2
+				0x13880 0x2945 0x13c68 0x27d7 0x14050 0x2677 0x14438 0x2525
+				0x14820 0x23e0 0x14c08 0x22a8 0x14ff0 0x217c 0x153d8 0x205b
+				0x157c0 0x1f45 0x15ba8 0x1e3a 0x15f90 0x1d39 0x16378 0x1c42
+				0x16760 0x1b55 0x16b48 0x1a71 0x16f30 0x1994 0x17318 0x18c1
+				0x17700 0x17f4 0x17ae8 0x172e 0x17ed0 0x1670 0x182b8 0x15b9
+				0x186a0 0x1508 0x18a88 0x145e 0x18e70 0x13bb 0x19258 0x131d
+				0x19640 0x1285 0x19a28 0x11f2 0x19e10 0x1165 0x1a1f8 0x10dc
+				0x1a5e0 0x1058 0x1a9c8 0xfd9 0x1adb0 0xf5e 0x1b198 0xee8
+				0x1b580 0xe75 0x1b968 0xe07 0x1bd50 0xd9c 0x1c138 0xd34
+				0x1c520 0xcd1 0x1c908 0xc71 0x1ccf0 0xc15 0x1d0d8 0xbbb
+				0x1d4c0 0xb64 0x1d8a8 0xb10 0x1dc90 0xabf 0x1e078 0xa70
+				0x1e460 0xa24 0x1e848 0x9da
+		>;
+	};
+
+	tboard_thermistor3: thermal-ntc3@1001c0dc {	/* LTE PA */
+		compatible = "mediatek,mt6880-board-ntc";
+		#thermal-sensor-cells = <0>;
+		reg = <0x00 0x1001c0dc 0x00 0x04>;
+		pmic_auxadc = <&mt6330>;
+		temperature-lookup-table = <
+				0xffff63c0 0x43183f 0xffff67a8 0x3e73ca 0xffff6b90 0x3a2985 0xffff6f78 0x363205
+				0xffff7360 0x328684 0xffff7748 0x2f20d7 0xffff7b30 0x2bfb5c 0xffff7f18 0x2910ee
+				0xffff8300 0x265cd9 0xffff86e8 0x23dad2 0xffff8ad0 0x2186e9 0xffff8eb8 0x1f5d86
+				0xffff92a0 0x1d5b5c 0xffff9688 0x1b7d65 0xffff9a70 0x19c0dd 0xffff9e58 0x182339
+				0xffffa240 0x16a15c 0xffffa628 0x153a09 0xffffaa10 0x13eb45 0xffffadf8 0x12b33b
+				0xffffb1e0 0x11903d 0xffffb5c8 0x1080bf 0xffffb9b0 0xf8355 0xffffbd98 0xe96b0
+				0xffffc180 0xdb999 0xffffc568 0xceaf3 0xffffc950 0xc29b7 0xffffcd38 0xb74f2
+				0xffffd120 0xacbc4 0xffffd508 0xa2d5c 0xffffd8f0 0x998fc 0xffffdcd8 0x90dbe
+				0xffffe0c0 0x88b3b 0xffffe4a8 0x810da 0xffffe890 0x79e0c 0xffffec78 0x73250
+				0xfffff060 0x6cd4c 0xfffff448 0x66e68 0xfffff830 0x6153c 0xfffffc18 0x5c169
+				0x00 0x57294 0x3e8 0x52856 0x7d0 0x4e27a 0xbb8 0x4a0b7
+				0xfa0 0x462ca 0x1388 0x42874 0x1770 0x3f17a 0x1b58 0x3bda8
+				0x1f40 0x38cc9 0x2328 0x35eaf 0x2710 0x3332e 0x2af8 0x30a1c
+				0x2ee0 0x2e354 0x32c8 0x2beb2 0x36b0 0x29c13 0x3a98 0x27b5b
+				0x3e80 0x25c66 0x4268 0x23f20 0x4650 0x2236e 0x4a38 0x20938
+				0x4e20 0x1f068 0x5208 0x1d8ea 0x55f0 0x1c2a8 0x59d8 0x1ad92
+				0x5dc0 0x19994 0x61a8 0x186a0 0x6590 0x174a6 0x6978 0x16398
+				0x6d60 0x15369 0x7148 0x1440c 0x7530 0x13576 0x7918 0x1279b
+				0x7d00 0x11a72 0x80e8 0x10df0 0x84d0 0x1020d 0x88b8 0xf6bf
+				0x8ca0 0xebff 0x9088 0xe1c5 0x9470 0xd80a 0x9858 0xcec6
+				0x9c40 0xc5f5 0xa028 0xbd90 0xa410 0xb592 0xa7f8 0xadf5
+				0xabe0 0xa6b3 0xafc8 0x9fc8 0xb3b0 0x992d 0xb798 0x92e1
+				0xbb80 0x8cdf 0xbf68 0x8723 0xc350 0x81ab 0xc738 0x7c73
+				0xcb20 0x7778 0xcf08 0x72b6 0xd2f0 0x6e2b 0xd6d8 0x69d3
+				0xdac0 0x65ac 0xdea8 0x61b5 0xe290 0x5dea 0xe678 0x5a49
+				0xea60 0x56d0 0xee48 0x537e 0xf230 0x5050 0xf618 0x4d46
+				0xfa00 0x4a5c 0xfde8 0x4792 0x101d0 0x44e8 0x105b8 0x425a
+				0x109a0 0x3fe8 0x10d88 0x3d8f 0x11170 0x3b50 0x11558 0x3927
+				0x11940 0x3714 0x11d28 0x3517 0x12110 0x332f 0x124f8 0x315b
+				0x128e0 0x2f9b 0x12cc8 0x2dec 0x130b0 0x2c4f 0x13498 0x2ac2
+				0x13880 0x2945 0x13c68 0x27d7 0x14050 0x2677 0x14438 0x2525
+				0x14820 0x23e0 0x14c08 0x22a8 0x14ff0 0x217c 0x153d8 0x205b
+				0x157c0 0x1f45 0x15ba8 0x1e3a 0x15f90 0x1d39 0x16378 0x1c42
+				0x16760 0x1b55 0x16b48 0x1a71 0x16f30 0x1994 0x17318 0x18c1
+				0x17700 0x17f4 0x17ae8 0x172e 0x17ed0 0x1670 0x182b8 0x15b9
+				0x186a0 0x1508 0x18a88 0x145e 0x18e70 0x13bb 0x19258 0x131d
+				0x19640 0x1285 0x19a28 0x11f2 0x19e10 0x1165 0x1a1f8 0x10dc
+				0x1a5e0 0x1058 0x1a9c8 0xfd9 0x1adb0 0xf5e 0x1b198 0xee8
+				0x1b580 0xe75 0x1b968 0xe07 0x1bd50 0xd9c 0x1c138 0xd34
+				0x1c520 0xcd1 0x1c908 0xc71 0x1ccf0 0xc15 0x1d0d8 0xbbb
+				0x1d4c0 0xb64 0x1d8a8 0xb10 0x1dc90 0xabf 0x1e078 0xa70
+				0x1e460 0xa24 0x1e848 0x9da
+		>;
+	};
+
+	tboard_thermistor4: thermal-ntc4@1001c0e0 {	/* RF */
+		compatible = "mediatek,mt6880-board-ntc";
+		#thermal-sensor-cells = <0>;
+		reg = <0x00 0x1001c0e0 0x00 0x04>;
+		pmic_auxadc = <&mt6330>;
+		temperature-lookup-table = <
+				0xffff63c0 0x43183f 0xffff67a8 0x3e73ca 0xffff6b90 0x3a2985 0xffff6f78 0x363205
+				0xffff7360 0x328684 0xffff7748 0x2f20d7 0xffff7b30 0x2bfb5c 0xffff7f18 0x2910ee
+				0xffff8300 0x265cd9 0xffff86e8 0x23dad2 0xffff8ad0 0x2186e9 0xffff8eb8 0x1f5d86
+				0xffff92a0 0x1d5b5c 0xffff9688 0x1b7d65 0xffff9a70 0x19c0dd 0xffff9e58 0x182339
+				0xffffa240 0x16a15c 0xffffa628 0x153a09 0xffffaa10 0x13eb45 0xffffadf8 0x12b33b
+				0xffffb1e0 0x11903d 0xffffb5c8 0x1080bf 0xffffb9b0 0xf8355 0xffffbd98 0xe96b0
+				0xffffc180 0xdb999 0xffffc568 0xceaf3 0xffffc950 0xc29b7 0xffffcd38 0xb74f2
+				0xffffd120 0xacbc4 0xffffd508 0xa2d5c 0xffffd8f0 0x998fc 0xffffdcd8 0x90dbe
+				0xffffe0c0 0x88b3b 0xffffe4a8 0x810da 0xffffe890 0x79e0c 0xffffec78 0x73250
+				0xfffff060 0x6cd4c 0xfffff448 0x66e68 0xfffff830 0x6153c 0xfffffc18 0x5c169
+				0x00 0x57294 0x3e8 0x52856 0x7d0 0x4e27a 0xbb8 0x4a0b7
+				0xfa0 0x462ca 0x1388 0x42874 0x1770 0x3f17a 0x1b58 0x3bda8
+				0x1f40 0x38cc9 0x2328 0x35eaf 0x2710 0x3332e 0x2af8 0x30a1c
+				0x2ee0 0x2e354 0x32c8 0x2beb2 0x36b0 0x29c13 0x3a98 0x27b5b
+				0x3e80 0x25c66 0x4268 0x23f20 0x4650 0x2236e 0x4a38 0x20938
+				0x4e20 0x1f068 0x5208 0x1d8ea 0x55f0 0x1c2a8 0x59d8 0x1ad92
+				0x5dc0 0x19994 0x61a8 0x186a0 0x6590 0x174a6 0x6978 0x16398
+				0x6d60 0x15369 0x7148 0x1440c 0x7530 0x13576 0x7918 0x1279b
+				0x7d00 0x11a72 0x80e8 0x10df0 0x84d0 0x1020d 0x88b8 0xf6bf
+				0x8ca0 0xebff 0x9088 0xe1c5 0x9470 0xd80a 0x9858 0xcec6
+				0x9c40 0xc5f5 0xa028 0xbd90 0xa410 0xb592 0xa7f8 0xadf5
+				0xabe0 0xa6b3 0xafc8 0x9fc8 0xb3b0 0x992d 0xb798 0x92e1
+				0xbb80 0x8cdf 0xbf68 0x8723 0xc350 0x81ab 0xc738 0x7c73
+				0xcb20 0x7778 0xcf08 0x72b6 0xd2f0 0x6e2b 0xd6d8 0x69d3
+				0xdac0 0x65ac 0xdea8 0x61b5 0xe290 0x5dea 0xe678 0x5a49
+				0xea60 0x56d0 0xee48 0x537e 0xf230 0x5050 0xf618 0x4d46
+				0xfa00 0x4a5c 0xfde8 0x4792 0x101d0 0x44e8 0x105b8 0x425a
+				0x109a0 0x3fe8 0x10d88 0x3d8f 0x11170 0x3b50 0x11558 0x3927
+				0x11940 0x3714 0x11d28 0x3517 0x12110 0x332f 0x124f8 0x315b
+				0x128e0 0x2f9b 0x12cc8 0x2dec 0x130b0 0x2c4f 0x13498 0x2ac2
+				0x13880 0x2945 0x13c68 0x27d7 0x14050 0x2677 0x14438 0x2525
+				0x14820 0x23e0 0x14c08 0x22a8 0x14ff0 0x217c 0x153d8 0x205b
+				0x157c0 0x1f45 0x15ba8 0x1e3a 0x15f90 0x1d39 0x16378 0x1c42
+				0x16760 0x1b55 0x16b48 0x1a71 0x16f30 0x1994 0x17318 0x18c1
+				0x17700 0x17f4 0x17ae8 0x172e 0x17ed0 0x1670 0x182b8 0x15b9
+				0x186a0 0x1508 0x18a88 0x145e 0x18e70 0x13bb 0x19258 0x131d
+				0x19640 0x1285 0x19a28 0x11f2 0x19e10 0x1165 0x1a1f8 0x10dc
+				0x1a5e0 0x1058 0x1a9c8 0xfd9 0x1adb0 0xf5e 0x1b198 0xee8
+				0x1b580 0xe75 0x1b968 0xe07 0x1bd50 0xd9c 0x1c138 0xd34
+				0x1c520 0xcd1 0x1c908 0xc71 0x1ccf0 0xc15 0x1d0d8 0xbbb
+				0x1d4c0 0xb64 0x1d8a8 0xb10 0x1dc90 0xabf 0x1e078 0xa70
+				0x1e460 0xa24 0x1e848 0x9da
+		>;
+	};
+
+	/* Thermal zones as the stock tree. soc_max (sensor 0 = the hottest LVTS sensor) is polled every 100 ms;
+	 * use the stock CPU passive target with step-wise cooling for the shared cluster. The critical trip
+	 * requests orderly power-off at 115 C; the LVTS hardware reset fires at 117 C.
+	 * The per-sensor zones are read on demand (no polling, no trips), as stock. */
+	thermal-zones {
+		soc_max {
+			polling-delay = <100>;
+			polling-delay-passive = <50>;
+			thermal-sensors = <&lvts 0>;
+			trips {
+				soc_max_cpu: soc-max-cpu {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				soc_max_crit: soc-max-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&soc_max_cpu>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		cpu_little0 {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 1>;
+		};
+		cpu_little1 {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 2>;
+		};
+		cpu_little2 {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 3>;
+		};
+		cpu_little3 {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 4>;
+		};
+		gpu0 {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 5>;
+		};
+		gpu1 {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 6>;
+		};
+		dramc {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 7>;
+		};
+		mmsys {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 8>;
+		};
+		md_5g {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 9>;
+		};
+		md_4g {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 10>;
+		};
+		md_3g {
+			polling-delay = <0>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&lvts 11>;
+		};
+		/* board NTCs: 1 s polling, critical (orderly power-off) at 100 C, as stock. The PA NTCs also have stock's
+		 * passive trips: 82 C -> the PA's TX duty-cycle limit (step-wise up to level 8), 90 C -> mobile data off. */
+		soc_dram_ntc {
+			polling-delay = <1000>;
+			polling-delay-passive = <1000>;
+			thermal-sensors = <&tboard_thermistor1>;
+			trips {
+				soc_dram_ntc_crit: soc-dram-ntc-crit {
+					temperature = <100000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+		nrpa_ntc {
+			polling-delay = <1000>;
+			polling-delay-passive = <1000>;
+			thermal-sensors = <&tboard_thermistor2>;
+			trips {
+				nrpa_ntc_target: nrpa-ntc-target {
+					temperature = <82000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				nrpa_ntc_no_ims: nrpa-ntc-no-ims {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				nrpa_ntc_crit: nrpa-ntc-crit {
+					temperature = <100000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&nrpa_ntc_target>;
+					cooling-device = <&mutt_pa2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&nrpa_ntc_no_ims>;
+					cooling-device = <&mutt_pa2_no_ims THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		ltepa_ntc {
+			polling-delay = <1000>;
+			polling-delay-passive = <1000>;
+			thermal-sensors = <&tboard_thermistor3>;
+			trips {
+				ltepa_ntc_target: ltepa-ntc-target {
+					temperature = <82000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				ltepa_ntc_no_ims: ltepa-ntc-no-ims {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				ltepa_ntc_crit: ltepa-ntc-crit {
+					temperature = <100000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&ltepa_ntc_target>;
+					cooling-device = <&mutt_pa1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&ltepa_ntc_no_ims>;
+					cooling-device = <&mutt_pa1_no_ims THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		rf_ntc {
+			polling-delay = <1000>;
+			polling-delay-passive = <1000>;
+			thermal-sensors = <&tboard_thermistor4>;
+			trips {
+				rf_ntc_crit: rf-ntc-crit {
+					temperature = <100000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+	};
+};
+
+/* 6.12 SPMI core rejects child nodes without reg; the root-level node of ours is used. */
+&{/spmi@10026000} {
+	/delete-node/ md1_sim1_hot_plug_eint;
+	/delete-node/ md1_sim2_hot_plug_eint;
+};
+
+/* X12 RAM test: restore the stock graph using the 6.12 provider labels.
+ * Keep the MTU3 controller in peripheral mode. */
+&usb {
+    port {
+        x12_usb_ep: endpoint {
+            remote-endpoint = <&{/i2c@11c43000/pi5usb30213a-usb@0D/port/endpoint@0}>;
+        };
+    };
+};
+
+&{/dvfsp@0011bc00} {
+	nvmem-cells = <&efuse_segment>;
+	nvmem = <&efuse>;
+};
+
+&{/leakage} {
+	nvmem-cells = <&efuse_segment>;
+	nvmem = <&efuse>;
+};
+
+&{/clkao/bring-up} {
+	clocks = <&infracfg_ao 108>,
+		<&infracfg_ao 52>,
+		<&infracfg_ao 101>,
+		<&infracfg_ao 102>,
+		<&infracfg_ao 103>,
+		<&infracfg_ao 117>,
+		<&infracfg_ao 97>,
+		<&infracfg_ao 45>,
+		<&infracfg_ao 92>;
+};
+
+&{/spmi_p@10027000} {
+	/* Stock PMIF-P uses SWINF 2 and the same channel layout as PMIF-M. */
+	compatible = "mediatek,mt6880-pmif-p", "mediatek,mt8195-spmi";
+	clocks = <&infracfg_ao 2>,
+		<&infracfg_ao 1>,
+		<&topckgen 180>,
+		<&topckgen 96>,
+		<&topckgen 84>,
+		<&topckgen 192>,
+		<&topckgen 84>,
+		<&topckgen 21>;
+};
+
+&{/pwm@10048000} {
+	clocks = <&topckgen 190>,
+		<&infracfg_ao 22>,
+		<&infracfg_ao 17>,
+		<&infracfg_ao 18>,
+		<&infracfg_ao 19>,
+		<&infracfg_ao 20>,
+		<&infracfg_ao 21>,
+		<&infracfg_ao 65>,
+		<&infracfg_ao 66>;
+};
+
+&{/devapc@10207000} {
+	clocks = <&infracfg_ao 43>;
+};
+
+&{/cqdma-controller@10212000} {
+	clocks = <&infracfg_ao 72>;
+};
+
+&{/cldma_sys_ap} {
+	clocks = <&infracfg_ao 108>;
+};
+
+&{/ccifdriver@10209000} {
+	clocks = <&infracfg_ao 44>,
+		<&infracfg_ao 47>,
+		<&infracfg_ao 36>,
+		<&infracfg_ao 37>,
+		<&infracfg_ao 87>,
+		<&infracfg_ao 88>,
+		<&infracfg_ao 100>;
+};
+
+&{/mddriver} {
+	ccci-infracfg = <&infracfg_ao>;
+};
+
+&{/gce_mbox@10228000} {
+	clocks = <&infracfg_ao 9>,
+		<&infracfg_ao 27>;
+};
+
+&{/i2c@0x11c40000} {
+	clocks = <&{/syscon@11c46000} 0>,
+		<&infracfg_ao 15>;
+	interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&{/i2c@11c41000} {
+	clocks = <&{/syscon@11c46000} 1>,
+		<&infracfg_ao 15>;
+	interrupts = <GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&{/i2c@11c42000} {
+	clocks = <&{/syscon@11c46000} 2>,
+		<&infracfg_ao 15>;
+	interrupts = <GIC_SPI 114 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&{/i2c@11c42000/rt9467@5b} {
+	phys = <&u2port0 3>;
+	usb = <&usb>;
+};
+
+&{/i2c@11c43000} {
+	clocks = <&{/syscon@11c46000} 3>,
+		<&infracfg_ao 15>;
+	interrupts = <GIC_SPI 115 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&{/i2c@11c44000} {
+	clocks = <&{/syscon@11c46000} 4>,
+		<&infracfg_ao 15>;
+	interrupts = <GIC_SPI 116 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&{/i2c@11c45000} {
+	clocks = <&{/syscon@11c46000} 5>,
+		<&infracfg_ao 15>;
+	interrupts = <GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&{/auxadc@11001000} {
+	clocks = <&infracfg_ao 34>;
+	nvmem = <&efuse>;
+};
+
+&{/nfi@11005000} {
+	clocks = <&topckgen 84>,
+		<&topckgen 33>,
+		<&topckgen 20>,
+		<&topckgen 16>,
+		<&topckgen 38>,
+		<&topckgen 7>,
+		<&topckgen 29>,
+		<&topckgen 15>,
+		<&topckgen 200>,
+		<&infracfg_ao 120>,
+		<&infracfg_ao 118>;
+};
+
+&{/pd-sgmii_0_phy} {
+	power-domains = <&spm 13>;
+};
+
+&{/pd-sgmii_0_top} {
+	power-domains = <&spm 14>;
+};
+
+&{/pd-sgmii_1_phy} {
+	power-domains = <&spm 15>;
+};
+
+&{/pd-sgmii_1_top} {
+	power-domains = <&spm 16>;
+};
+
+&{/crypto@10320000} {
+	clocks = <&topckgen 206>,
+		<&topckgen 102>,
+		<&topckgen 11>;
+	power-domains = <&spm 8>;
+	status = "disabled"; /* Power domain absent from the RAM profile. */
+};
+
+&{/gpufreq} {
+	clocks = <&topckgen 169>,
+		<&topckgen 2>,
+		<&topckgen 168>,
+		<&{/syscon@13fbf000} 0>;
+	power-domains = <&spm 0>;
+	status = "disabled"; /* Power domain absent from the RAM profile. */
+};
+
+&{/mmc@11230000} {
+	clocks = <&topckgen 172>,
+		<&infracfg_ao 30>,
+		<&infracfg_ao 131>;
+};
+
+&{/mmc@11240000} {
+	clocks = <&topckgen 173>,
+		<&infracfg_ao 31>,
+		<&infracfg_ao 40>;
+};
+
+&{/disp_pwm0@1100e000} {
+	clocks = <&infracfg_ao 51>,
+		<&topckgen 184>,
+		<&topckgen 93>;
+};
+
+&{/pcie_ep@11280000} {
+	clocks = <&infracfg_ao 39>,
+		<&infracfg_ao 41>,
+		<&infracfg_ao 98>,
+		<&infracfg_ao 86>,
+		<&infracfg_ao 113>;
+	power-domains = <&spm 1>;
+	phys = <&pciephy0>;
+};
+
+&{/mmsys_config@14000000} {
+	power-domains = <&spm 5>;
+	status = "disabled"; /* Power domain absent from the RAM profile. */
+};
+
+&{/dbi0@1400f000} {
+	clocks = <&{/syson@14000000} 15>,
+		<&infracfg_ao 118>,
+		<&topckgen 200>,
+		<&topckgen 84>,
+		<&topckgen 33>,
+		<&topckgen 20>,
+		<&topckgen 16>,
+		<&topckgen 38>,
+		<&topckgen 7>,
+		<&topckgen 29>,
+		<&topckgen 15>,
+		<&{/syson@14000000} 17>,
+		<&{/syson@14000000} 20>;
+};
+
+&{/dispsys} {
+	power-domains = <&spm 5>;
+	status = "disabled"; /* Power domain absent from the RAM profile. */
+};
+
+&{/spi@1100a000} {
+	clocks = <&topckgen 37>,
+		<&topckgen 197>,
+		<&infracfg_ao 29>;
+};
+
+&{/spi@11010000} {
+	clocks = <&topckgen 37>,
+		<&topckgen 197>,
+		<&infracfg_ao 55>;
+};
+
+&{/spi@11012000} {
+	clocks = <&topckgen 37>,
+		<&topckgen 197>,
+		<&infracfg_ao 57>;
+};
+
+&{/spi@11013000} {
+	clocks = <&topckgen 37>,
+		<&topckgen 197>,
+		<&infracfg_ao 58>;
+};
+
+&{/consys@18000000} {
+	power-domains = <&spm 9>;
+	status = "disabled"; /* Power domain absent from the RAM profile. */
+};
+
+&{/mt6880-afe-pcm@11210000} {
+	clocks = <&{/syscon@11210000} 0>,
+		<&{/syscon@11210000} 7>,
+		<&{/syscon@11210000} 8>,
+		<&{/syscon@11210000} 6>,
+		<&{/syscon@11210000} 1>,
+		<&{/syscon@11210000} 2>,
+		<&{/syscon@11210000} 4>,
+		<&{/syscon@11210000} 3>,
+		<&{/syscon@11210000} 5>,
+		<&{/syscon@11210000} 9>,
+		<&infracfg_ao 46>,
+		<&infracfg_ao 53>,
+		<&topckgen 174>,
+		<&topckgen 175>,
+		<&topckgen 64>,
+		<&topckgen 178>,
+		<&topckgen 52>,
+		<&topckgen 179>,
+		<&topckgen 56>,
+		<&topckgen 176>,
+		<&topckgen 55>,
+		<&topckgen 177>,
+		<&topckgen 59>,
+		<&topckgen 217>,
+		<&topckgen 218>,
+		<&topckgen 219>,
+		<&topckgen 220>,
+		<&topckgen 221>,
+		<&topckgen 222>,
+		<&topckgen 223>,
+		<&topckgen 224>,
+		<&topckgen 225>,
+		<&topckgen 226>,
+		<&topckgen 227>,
+		<&topckgen 228>,
+		<&topckgen 229>,
+		<&topckgen 230>,
+		<&topckgen 231>,
+		<&topckgen 84>;
+	power-domains = <&spm 6>;
+	status = "disabled"; /* Power domain absent from the RAM profile. */
+	topckgen = <&topckgen>;
+};
+
+&{/gsw@0} {
+	mediatek,ethsys = <&ethsys>;
+	mediatek,mdio = <&mdio>;
+	status = "disabled"; /* Unsupported in the RAM profile. */
+};
+
+&{/gps@18C00000} {
+	status = "disabled"; /* Unsupported in the RAM profile. */
+	/delete-property/ mtk-vcore-supply;
+};
+
+&{/wocpu_dlm@1518E000} {
+	status = "disabled"; /* Unsupported in the RAM profile. */
+	/delete-property/ resets;
+	/delete-property/ reset-names;
+};
+
+&{/i2c@11c43000/pi5usb30213a-usb@0D/port/endpoint@0} {
+	remote-endpoint = <&x12_usb_ep>;
+};
+
+/* X12 PCI1: keep the stock GPIO/EINT provider and all stock pin states.
+ * Its register layout and IRQ match the mt6880 backport. The second
+ * device at 0x10005000 collided with this controller on the platform bus.
+ */
+ / {
+    pio: pinctrl@10005000 {
+        compatible = "mediatek,mt6880-pinctrl";
+        eth_mdio_pins: eth-mdio-pins {
+            mux { pinmux = <0x3d01 0x3e01>; };
+        };
+        pcie0_pins_default: pcie0-default {};
+        pcie1_pins_default: pcie1-default {};
+        pcie2_pins_default: pcie2-default {};
+        pcie3_pins_default: pcie3-default {};
+        uart1_pins_default: uart1_default_pinctl {};
+    };
+};
+
+/* Preserve USB SSH1 phandles despite DTC automatic renumbering. */
+&{/cpus/cpu@0} { phandle = <0xc>; };
+&{/cpus/idle-states/cpu-sleep} { phandle = <0x6>; };
+&{/thermal-zones/soc_max/trips/soc-max-cpu} { phandle = <0xb>; };
+&{/thermal-zones/nrpa_ntc/trips/nrpa-ntc-target} { phandle = <0xf>; };
+&{/thermal-zones/nrpa_ntc/trips/nrpa-ntc-no-ims} { phandle = <0x10>; };
+&{/thermal-zones/ltepa_ntc/trips/ltepa-ntc-target} { phandle = <0x26>; };
+&{/thermal-zones/ltepa_ntc/trips/ltepa-ntc-no-ims} { phandle = <0x27>; };
+
+&{/regulator-usb-phy} { phandle = <0x81>; };
+&{/soc/syscon@10000000} { phandle = <0x2a>; };
+&{/soc/syscon@10001000} { phandle = <0x9>; };
+&{/soc/syscon@1000c000} { phandle = <0x40>; };
+&{/pinctrl@10005000/eth-mdio-pins} { phandle = <0x42>; };
+&{/soc/syscon@10006000/power-controller} { phandle = <0x2b>; };
+&{/soc/syscon@15000000} { phandle = <0x34>; };
+&{/soc/syscon@10060000} { phandle = <0x43>; };
+&{/soc/syscon@10070000} { phandle = <0x44>; };
+&{/soc/sgmiiphy@11ed0000} { phandle = <0x45>; };
+&{/soc/sgmiiphy@11ee0000} { phandle = <0x46>; };
+&{/soc/ethernet@15100000/mac@0} { phandle = <0x51>; };
+&{/soc/ethernet@15100000/mac@1} { phandle = <0x47>; };
+&{/soc/ethernet@15100000/mdio-bus} { phandle = <0x3f>; };
+&{/soc/lvts@1100b000} { phandle = <0xa>; };
+&{/soc/efuse@11ec0000} { phandle = <0x7>; };
+&{/soc/efuse@11ec0000/segment@78} { phandle = <0x8>; };
+&{/soc/efuse@11ec0000/data1@1e0} { phandle = <0x5e>; };
+&{/soc/phy0@11e40000} { phandle = <0x32>; };
+&{/soc/phy1@11e60000} { phandle = <0x65>; };
+&{/soc/phy2@11e80000} { phandle = <0x6d>; };
+&{/soc/phy3@11ea0000} { phandle = <0x71>; };
+&{/soc/pci@11280000/legacy-interrupt-controller} { phandle = <0x5f>; };
+&{/soc/pci@11288000/legacy-interrupt-controller} { phandle = <0x67>; };
+&{/soc/pci@11290000/legacy-interrupt-controller} { phandle = <0x6f>; };
+&{/soc/pci@11298000/legacy-interrupt-controller} { phandle = <0x72>; };
+&{/soc/usb@11201000} { phandle = <0x2f>; };
+&{/soc/usb@11201000/port/endpoint} { phandle = <0x30>; };
+&{/soc/tphy@11e30000/usb-phy@11e30000} { phandle = <0x2d>; };
+&{/thermal-ntc1@1001c0d4} { phandle = <0xd>; };
+&{/thermal-ntc2@1001c0d8} { phandle = <0xe>; };
+&{/thermal-ntc3@1001c0dc} { phandle = <0x25>; };
+&{/thermal-ntc4@1001c0e0} { phandle = <0x29>; };
+
+/* Keep main PMIC identity/status and modem voltage access distinct. */
+&{/spmi_p@10027000/mt6330_p_regulator} {
+	nec,main-pmic = <&mt6330>;
+};
