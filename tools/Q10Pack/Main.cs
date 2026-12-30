@@ -154,7 +154,9 @@ sealed class MainWindow {
   versions.SelectedIndex=0;
   if(Firmware.Latest.Development){
    window.Title="CAT Q10 · P20-"+Firmware.Release+" · 专属包生成器";
-#if P16_LAB37_COMPAT
+#if P20_LAB90
+   window.Title+=" · 5V / 9V 直供";
+#elif P16_LAB37_COMPAT
    window.Title+=" · 含 Lab37 直供实验";
 #endif
    mode.SelectedIndex=0;
@@ -170,7 +172,8 @@ sealed class MainWindow {
    pack.Text=valid?"将注入 "+fw.Name+" · 44 分区":"按 44 分区布局打包，保留原始备份";
    if(fw.ProfileNote.Length>0){
     versions.ToolTip=fw.ProfileNote;
-    Status(Firmware.Early9V&&fw.DirectUsb?"严禁接电池。先检测专用充电口并尝试 9 V 仅供电。扩展坞限外供 5 V。未实测。":
+    Status(fw.Lab90Direct?(fw.Lab37Power?"严禁接电池。专用充电口尝试申请 9 V，保留充电使能原值。扩展坞限外供 5 V。":"严禁接电池。P16 保留电压保护，不主动申请 9 V。扩展坞限外供 5 V。"):
+        Firmware.Early9V&&fw.DirectUsb?"严禁接电池。先检测专用充电口并尝试 9 V 仅供电。扩展坞限外供 5 V。未实测。":
         fw.Lab37Power?"Lab37 无干预直供实验，严禁接电池。USB 网卡需外部供电，尚未实测。":
         fw.DirectUsb?"仅供无电池单板。保留 P16 电源保护，USB 网卡需外部供电，尚未实测。":
         fw.P16Power?"直供电版仅限无电池等特殊需求，有电池请选普通版。此版不支持 OTG。":fw.ProfileNote,fw.P16Power);
