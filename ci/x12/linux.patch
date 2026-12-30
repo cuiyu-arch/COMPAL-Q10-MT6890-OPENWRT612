@@ -3648,11 +3648,3 @@
 +		MTK_SIP_SMC_CMD(0x522)
 +
  #endif
---- a/scripts/dtc/include-prefixes/arm64/mediatek/Makefile
-+++ b/scripts/dtc/include-prefixes/arm64/mediatek/Makefile
-@@ -90,3 +90,5 @@
- # Device tree overlays support
- DTC_FLAGS_mt7986a-bananapi-bpi-r3 := -@
- DTC_FLAGS_mt7986a-bananapi-bpi-r3-mini := -@
-+dtb-$(CONFIG_ARCH_MEDIATEK) += mt6890-meteor2.dtb
-+dtb-$(CONFIG_ARCH_MEDIATEK) += mt6890-x12.dtb
